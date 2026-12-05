@@ -38,7 +38,7 @@
 namespace pen_muen{
 
   struct muData{
-    double muRho, muenRho;
+    double muRho;
     double E0, f, fg;
     double err;
 
@@ -84,28 +84,46 @@ namespace pen_muen{
 		const char* matFilename,
 		std::vector<pen_muen::muData>& muenData,
 		unsigned verbose = 1);
-  
+
     int calculate(const std::vector<double>& energies,
 		const double tolerance,
 		const double simTime,
 		const char* matFilename,
-		std::vector<double>& muenData);
+		std::vector<pen_muen::muData>& muenData);
   
-  double simulate(const pen_context& context,
-		  const double E0,
-		  const double simTime,
-		  const double tolerance,
-		  int& seed1, int& seed2,
-		  const unsigned ithread,
-		  const unsigned long long minHists = 100000);
+  inline int calculate(const std::vector<double>& energies,
+                       const double tolerance,
+                       const double simTime,
+                       const char* matFilename,
+                       std::vector<double>& muenData){
+
+    std::vector<pen_muen::muData> auxData;
+    int err = calculate(energies, tolerance, simTime, matFilename, auxData);
+    if(err != 0)
+      return err;
+    muenData.resize(auxData.size());
+    for(size_t i = 0; i < auxData.size(); ++i){
+      muenData[i] = auxData[i].muen();
+    }
+    return 0;
+  }
   
-  double simulate(const pen_context& context,
-		  const fileSpectrum_energySampling& spectrum,
-		  const double simTime,
-		  const double tolerance,
-		  int& seed1, int& seed2,
-		  pen_muen::muenSimTally &tally,
-		  const unsigned long long minHists = 100000);
+  void simulate(const pen_context& context,
+                const double E0,
+                const double simTime,
+                const double tolerance,
+                int& seed1, int& seed2,
+                const unsigned ithread,
+                pen_muen::muenSimTally& tally,
+                const unsigned long long minHists = 100000);
+  
+  void simulate(const pen_context& context,
+                const fileSpectrum_energySampling& spectrum,
+                const double simTime,
+                const double tolerance,
+                int& seed1, int& seed2,
+                pen_muen::muenSimTally &tally,
+                const unsigned long long minHists = 100000);
   
 } // namespace pen_muen
 

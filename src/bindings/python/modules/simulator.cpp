@@ -42,6 +42,34 @@ using MaterialList = std::vector<MaterialData>;
 using FilterData = std::tuple<double, double, MaterialComposition>;
 using FilterList = std::vector<FilterData>;
 
+py::dict muenResultsToPython(const std::vector<pen_muen::muData>& data){
+
+  std::vector<double> E0(data.size());
+  std::vector<double> muRho(data.size());
+  std::vector<double> muen(data.size());
+  std::vector<double> f(data.size());
+  std::vector<double> fg(data.size());
+  std::vector<double> err(data.size());
+
+  for(size_t i = 0; i < data.size(); ++i){
+    E0[i] = data[i].E0;
+    muRho[i] = data[i].muRho;
+    muen[i] = data[i].muen();
+    f[i] = data[i].f;
+    fg[i] = data[i].fg;
+    err[i] = data[i].err;
+  }
+
+  py::dict results;
+  results["E0"] = py::tuple(py::cast(E0));
+  results["muRho"] = py::tuple(py::cast(muRho));
+  results["muen"] = py::tuple(py::cast(muen));
+  results["f"] = py::tuple(py::cast(f));
+  results["fg"] = py::tuple(py::cast(fg));
+  results["err"] = py::tuple(py::cast(err));
+  return results;
+}
+
 // + Tally results extraction
 
 template<class TallyType, size_t I>
@@ -1097,7 +1125,7 @@ Example:
 		   double emax,
 		   unsigned ebins, 
 		   const double tolerance,
-		   const double simTime)->py::tuple{
+		   const double simTime)->py::dict{
 			   
 		  // Create material
 		  std::vector<penred::massFraction> composition;
@@ -1113,23 +1141,29 @@ Example:
 			   
 		  if(emax>1.0E9)
 			 emax=1.0E9;
-		
-		  std::vector<double> muenData(ebins);
-		  std::vector<double> EData(ebins);
+
+		  if(ebins == 0 || emin >= emax)
+		    throw py::value_error("Invalid energy interval or number of bins");
+
+		  const double dE = (emax-emin)/static_cast<double>(ebins);
+		  std::vector<double> energies(ebins);
+		  for(unsigned i = 0; i < ebins; ++i)
+		    energies[i] = emin + dE*static_cast<double>(i);
+
+		  std::vector<pen_muen::muData> muenData;
+		  int err;
 
 		  {
 		    //Release GIL during coefficient calculation
 		    py::gil_scoped_release gil_release;		    
-		    pen_muen::calculate(emin, emax, ebins, tolerance, simTime, "_mutren_.mat", EData, muenData);
+		    err = pen_muen::calculate(energies, tolerance, simTime,
+					      "_mutren_.mat", muenData);
 		  }
-		  
-		  //Create the resulting python tuple
-		  py::tuple results(2);
-		  
-		  results[0] = py::tuple(py::cast(EData));
-		  results[1] = py::tuple(py::cast(muenData));
-		 
-		  return results;
+		  if(err != 0)
+		    throw py::value_error("Error during muen calculation: " +
+					  std::to_string(err));
+
+		  return muenResultsToPython(muenData);
 		  		},
 		py::arg("density"),
 		py::arg("composition"),
@@ -1153,7 +1187,8 @@ Args:
     simTime (float, optional): Allowed time (in seconds) to simulate each provided energy.
     
 Returns:
-    tuple: A tuple containing two tuples: The first with the energy bins and the second with the muen coefficients for the specified material.
+    dict: A dictionary containing tuples for ``E0``, ``muRho``, ``muen``,
+          ``f``, ``fg``, and ``err``.
 
 Example:
     .. code-block:: python
@@ -1168,7 +1203,7 @@ Example:
 		   const double density,
 		   MaterialComposition& comp,
 		   const double tolerance,
-		   const double simTime)->py::tuple{
+		   const double simTime)->py::dict{
 			   
 		  // Create material
 		  std::vector<penred::massFraction> composition;
@@ -1185,20 +1220,20 @@ Example:
 		  if(errMat != 0)
 		    throw py::value_error(errorString);
 		
-		  std::vector<double> muenData(energies.size());
+		  std::vector<pen_muen::muData> muenData;
+		  int err;
 
 		  {
 		    //Release GIL during coefficient calculation
 		    py::gil_scoped_release gil_release;
-		    pen_muen::calculate(energies, tolerance, simTime, "_mutren_.mat", muenData);
+		    err = pen_muen::calculate(energies, tolerance, simTime,
+					      "_mutren_.mat", muenData);
 		  }
-		  
-		  //Create the resulting python tuple
-		  py::tuple results;
-		  
-		  results = py::tuple(py::cast(muenData));
-		 
-		  return results;
+		  if(err != 0)
+		    throw py::value_error("Error during muen calculation: " +
+					  std::to_string(err));
+
+		  return muenResultsToPython(muenData);
 		},
 		py::arg("energies"),
 		py::arg("density"),
@@ -1218,9 +1253,8 @@ Args:
     simTime (float, optional): Allowed time (in seconds) to simulate each provided energy.
 
 Returns:
-    tuple: A tuple with the muen coefficients for the specified material corresponding to the input energies.
-	   For example, for a energy array provided with E1, E2, ..., En, returns:
-	   (muen(E1), muen(E2), ..., muen(En))
+    dict: A dictionary containing tuples for ``E0``, ``muRho``, ``muen``,
+          ``f``, ``fg``, and ``err``.
 
 Example:
     .. code-block:: python
@@ -1236,22 +1270,22 @@ Example:
 		[](const std::vector<double>& energies, 
 		   const std::string& filename,
 		   const double tolerance,
-		   const double simTime)->py::tuple{
+		   const double simTime)->py::dict{
 		
-		  std::vector<double> muenData(energies.size());
+		  std::vector<pen_muen::muData> muenData;
+		  int err;
 		
 		  {
 		    //Release GIL during coefficient calculation
 		    py::gil_scoped_release gil_release;
-		    pen_muen::calculate(energies, tolerance, simTime, filename.c_str(), muenData);
+		    err = pen_muen::calculate(energies, tolerance, simTime,
+					      filename.c_str(), muenData);
 		  }
-		  
-		  //Create the resulting python tuple
-		  py::tuple results;
-		  
-		  results = py::tuple(py::cast(muenData));
-		 
-		  return results;
+		  if(err != 0)
+		    throw py::value_error("Error during muen calculation: " +
+					  std::to_string(err));
+
+		  return muenResultsToPython(muenData);
 		},
 		py::arg("energies"),
 		py::arg("filename"),
@@ -1267,9 +1301,8 @@ Args:
     simTime (float, optional): Allowed time (in seconds) to simulate each provided energy.
 
 Returns:
-    tuple: A tuple with the muen coefficients for the specified material corresponding to the input energies.
-           For example, for a energy array provided with E1, E2, ..., En, returns:
-           (muen(E1), muen(E2), ..., muen(En))
+    dict: A dictionary containing tuples for ``E0``, ``muRho``, ``muen``,
+          ``f``, ``fg``, and ``err``.
 
 Example:
     .. code-block:: python

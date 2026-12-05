@@ -56,150 +56,33 @@ int pen_muen::calculate(const double Emin,
   // EData -> Energy values for each calculated bin
   // muenData -> Muen values for each calculated bin
 
-  if(matFilename == nullptr){
-    printf("pen_muen:calculate:Error: Material filename not provided\n");
+  if(Emin >= Emax){
+    printf("pen_muen:calculate:Error: Invalid interval [Emin,Emax): "
+           "[%E, %E)\n", Emin, Emax);
     return -1;
   }
 
-  //Check configuration parameters
-  if(tolerance <= 1.0e-6){
-    printf("pen_muen:calculate:Error: Tolerance must be positive and"
-	   " greater than zero: %E\n",tolerance);
+  if(nBins <= 0){
+    printf("pen_muen:calculate:Error: Invalid number of bins: %u", nBins);
     return -2;
   }
-
-  //Create simulation context
-  std::shared_ptr<pen_context> pcontext = createContext<pen_context>();
-  //Get context reference. Notice that pcontext will
-  //not be released until the function ends
-  pen_context& context = *pcontext.get();  
   
-  //Set the number of materials to context (1 per thread)
-  unsigned int nCalcThreads = 1;
-  
-  nCalcThreads = std::max(static_cast<unsigned int>(2),
-			  std::thread::hardware_concurrency());
-  
-  int errmat = context.setMats<pen_material>(nCalcThreads);
-  if(errmat != 0){
-    printf("pen_muen:calculate:Error: Unable to create material context: %d.\n",errmat);
-    return -3;
-  }
-
-  //Create a dummy geometry
-  pen_dummyGeo geometry;
-
-  //Configure dummy geometry
-  pen_parserSection dummySection;
-  geometry.configure(dummySection,1);
-    
-  //Set context geometry
-  context.setGeometry(&geometry);
-
-  //Init materials parameters
-  std::string PMFILEstr[constants::MAXMAT];
-  for(unsigned int ith = 0; ith < nCalcThreads; ++ith){
-
-    //Get the material
-    pen_material& mat = context.getBaseMaterial(ith);
-  
-    //Configure the material
-    mat.C1=0.2;
-    mat.C2=0.2;
-    mat.WCC=1.0e3;
-    mat.WCR=1.0e3;
-
-    mat.EABS[PEN_ELECTRON] = 50.0E0;
-    mat.EABS[PEN_PHOTON]   = 50.0E0;
-    mat.EABS[PEN_POSITRON] = 50.0E0;
-    PMFILEstr[ith].assign(matFilename);
-  }
-  
-  FILE* fcontext = nullptr;
-  fcontext = fopen("muen-context.rep","w");
-  if(fcontext == nullptr){
-    printf("pen_muen:calculate:Error: Unable to create file 'muen-context.rep'\n");
-    return -4;
-  }
-
-  double EMAX=1.0E9;
-  int INFO = 0;
-  int err = context.init(EMAX,fcontext,INFO,PMFILEstr);
-  if(err != 0){
-    printf("pen_muen:calculate:Error: Unable to configure context."
-	   " Check 'muen-context.rep'.\n");
-    return -5;
-  }
-
-  fclose(fcontext);
-
   double dE = (Emax-Emin)/static_cast<double>(nBins);
+  EData.resize(nBins);  
 
-  EData.resize(nBins);
-  muenData.resize(nBins);
-  
-  std::vector<std::thread> calcThreads;
-
-  std::atomic<unsigned int> atomicCount{0};
-    
-  for(size_t ith = 0; ith < nCalcThreads; ++ith){
-    calcThreads.push_back(std::thread([&,ith](){
-
-      //Get initial random seeds
-      int seed1, seed2;
-      rand0(ith,seed1,seed2);	
-
-      //Get local material
-      pen_material& mat = context.getBaseMaterial(ith);
-      double EABS1 = mat.EABS[PEN_ELECTRON];
-      
-      unsigned int ibin = atomicCount++;
-      while(ibin < nBins){
-
-	//Get energy
-	double E0 = Emin + dE*ibin;
-
-	if(E0 < 50.0){
-	  printf("pen_muen:calculate:Warning: Energy %E is too low. "
-		 "Skipping.\n",E0);
-	  continue;
-	}
-
-	//Ensure to include electron significant radiative yield
-	for(long int i = static_cast<long int>(constants::NEGP)-1; i >= 0; --i){
-	  if(exp(mat.EBRY[i])*context.grid.ET[i] < 1.0e-4*E0){
-	    mat.EABS[PEN_ELECTRON] = std::max(context.grid.ET[i],EABS1);
-	    break;
-	  }
-	}
-
-	mat.EABS[PEN_POSITRON] =
-	  std::min(std::max(1.0e-4*E0,5.0e3),mat.EABS[PEN_ELECTRON]);	
-
-	
-	double muenVal =
-	  pen_muen::simulate(context,E0,simTime,tolerance,seed1,seed2,ith);
-
-	EData[ibin] = E0;
-	muenData[ibin] = muenVal;
-	ibin = atomicCount++;
-      }
-	
-    }));
+  for(size_t i = 0; i < nBins; ++i){
+    EData[i] = Emin + dE*static_cast<double>(i);
   }
 
-  for(size_t ith = 0; ith < nCalcThreads; ++ith){
-    calcThreads[ith].join();
-  }
+  return calculate(EData, tolerance, simTime, matFilename, muenData);
   
-  return 0;
 }
 
 int pen_muen::calculate(const std::vector<double>& energies,
-			const double tolerance,
-			const double simTime,
-			const char* matFilename,
-			std::vector<double>& muenData){
+                        const double tolerance,
+                        const double simTime,
+                        const char* matFilename,
+                        std::vector<pen_muen::muData>& muenData){
 
   // Calculates the muen values for the specified energy
   // interval in a single material
@@ -213,7 +96,7 @@ int pen_muen::calculate(const std::vector<double>& energies,
   //
   // Output:
   //
-  // muenData -> Muen values for each calculated bin
+  // muenData -> Mu values for each calculated bin
 
   if(matFilename == nullptr){
     printf("pen_muen:calculate:Error: Material filename not provided\n");
@@ -318,6 +201,7 @@ int pen_muen::calculate(const std::vector<double>& energies,
 	if(E0 < 50.0){
 	  printf("pen_muen:calculate:Warning: Energy %E is too low. "
 		 "Skipping.\n",E0);
+	  ibin = atomicCount++;
 	  continue;
 	}
 
@@ -332,11 +216,27 @@ int pen_muen::calculate(const std::vector<double>& energies,
 	mat.EABS[PEN_POSITRON] =
 	  std::min(std::max(1.0e-4*E0,5.0e3),mat.EABS[PEN_ELECTRON]);	
 
-	
-	double muenVal =
-	  pen_muen::simulate(context,E0,simTime,tolerance,seed1,seed2,ith);
+    pen_muen::muenSimTally tally;
+    pen_muen::simulate(context,E0,simTime,tolerance,seed1,seed2,ith,tally);
 
-	muenData[ibin] = muenVal;
+    //Calculate muen    
+    double FNT  = 1.0/static_cast<double>(tally.nhist);
+    double FG   = tally.EDPT*FNT;
+    double EFG  = FNT*sqrt(fabs(tally.EDPT2-
+                                tally.EDPT*tally.EDPT*FNT)); // 1 sigma
+    double PERR = 100.0*EFG/FG;
+
+    double RMU0 = 1.0/(tally.RANGET*FNT);
+    RMU0 = RMU0/mat.RHO;
+
+    pen_muen::muData& mu = muenData[ibin];
+
+    mu.muRho = RMU0;
+    mu.E0 = E0;
+    mu.f = tally.ETRT*FNT;
+    mu.fg = FG;
+    mu.err = PERR;
+    
 	ibin = atomicCount++;
       }
 	
@@ -567,7 +467,6 @@ int pen_muen::calculate(const char** energySpectrums,
     pen_muen::muData& mu = muenData[is];
 
     mu.muRho = RMU0;
-    mu.muenRho = FG*RMU0/E0;
     mu.E0 = E0;
     mu.f = globalTally.ETRT*FNT;
     mu.fg = FG;
@@ -581,13 +480,14 @@ int pen_muen::calculate(const char** energySpectrums,
   return 0;
 }
 
-double pen_muen::simulate(const pen_context& context,
-			  const double E0,
-			  const double simTime,
-			  const double tolerance,
-			  int& seed1, int& seed2,
-			  const unsigned ithread,
-			  const unsigned long long minHists){
+void pen_muen::simulate(const pen_context& context,
+                        const double E0,
+                        const double simTime,
+                        const double tolerance,
+                        int& seed1, int& seed2,
+                        const unsigned ithread,
+                        pen_muen::muenSimTally &tally,
+                        const unsigned long long minHists){
 
   //Calculates the muen value for the specified energy
   //
@@ -597,6 +497,8 @@ double pen_muen::simulate(const pen_context& context,
   // tolerance -> Theshold to finish the simulation
   // seed1, seed2 -> Seed pair for this thread
   // ithread -> Thread identifier
+  // tally -> Structure to store tallied results
+  // minHists -> Minimum histories to simulate
 
   //Declare random generator
   pen_rand random;
@@ -617,9 +519,8 @@ double pen_muen::simulate(const pen_context& context,
   pen_betaE betaE(context,stackE,stackG);
   pen_gamma gamma(context,stackE,stackP,stackG);
   pen_betaP betaP(context,stackE,stackG,stackP);
-    
-  double RMU0 = 1.0/context.range(E0,PEN_PHOTON,ithread);
-  RMU0 = RMU0/mat.RHO;
+
+  double RANGE0 = context.range(E0,PEN_PHOTON,ithread);
     
   //Create a common initial history state
   pen_state_gPol genState;
@@ -639,16 +540,16 @@ double pen_muen::simulate(const pen_context& context,
   double DSMAX = 1.0e20;
 
   double EDPT = 0.0;
-  //double ETRT = 0.0;
+  double ETRT = 0.0;
   double EDPT2 = 0.0;
-  //double ETRT2 = 0.0;
-    
+  double ETRT2 = 0.0;
+  
   //Create timers
   long long int mili2finish = static_cast<long long int>(simTime)*1000;
   pen_stopWatch finishWatch(mili2finish);
   finishWatch.start();
 
-  double muenVal = 0.0;
+  tally.nhist = 0;
   for(unsigned long long nhist = 1; nhist <= ntot; ++nhist){
 
     //Clear stacks
@@ -675,7 +576,7 @@ double pen_muen::simulate(const pen_context& context,
     }while(icol == GAMMA_DELTA);
 
     double EDP = E0 - state.E;
-    //double ETR = EDP;
+    double ETR = EDP;
 
     pen_state_gPol auxGammaState;
     bool continueSim = true;
@@ -688,7 +589,7 @@ double pen_muen::simulate(const pen_context& context,
 	continueSim = true;
 	stackG.get(auxGammaState);
 	EDP -= auxGammaState.E;
-	//if(auxGammaState.ILB[0] == 2) ETR -= auxGammaState.E;
+	if(auxGammaState.ILB[0] == 2) ETR -= auxGammaState.E;
       }
 
       //Count electrons
@@ -738,22 +639,22 @@ double pen_muen::simulate(const pen_context& context,
 
     //Add history results to global counters
     EDPT += EDP;  EDPT2 += EDP*EDP;
-    //ETRT += ETR;  ETRT2 += ETR*ETR;
+    ETRT += ETR;  ETRT2 += ETR*ETR;
 
     //Ensure a minimum number of histories
     if(nhist < minHists)
       continue;
     
-    //Calculate muen
+    //Calculate muen error
     double FNT  = 1.0/static_cast<double>(nhist);
     double FG   = EDPT*FNT;
     double EFG  = FNT*sqrt(fabs(EDPT2-EDPT*EDPT*FNT)); // 1 sigma
     double PERR = 100.0*EFG/FG;
-    muenVal = FG*RMU0/E0;
 
     //Check if the objective uncertainty has been reached
     if(PERR < tolerance){
       //Stop simulation
+      tally.nhist = nhist;
       break;
     }
     
@@ -761,22 +662,38 @@ double pen_muen::simulate(const pen_context& context,
     const auto tnow = std::chrono::steady_clock::now();
     if(finishWatch.check(tnow)){
       //Time to finish
+      tally.nhist = nhist;
       break;
     }
     
   }
 
+  if(tally.nhist == 0)
+    tally.nhist = ntot;
+
+  //Store tallied values
+  tally.EDPT  = EDPT;
+  tally.EDPT2 = EDPT2;
+
+  tally.ETRT  = ETRT;
+  tally.ETRT2 = ETRT2;
+
+  tally.RANGET = RANGE0*static_cast<double>(tally.nhist);
+  tally.RANGET2 = RANGE0*RANGE0*static_cast<double>(tally.nhist);
+
+  tally.ET  = E0*static_cast<double>(tally.nhist);
+  tally.ET2 = E0*E0*static_cast<double>(tally.nhist);
+
   random.getSeeds(seed1,seed2);
-  return muenVal;
 }
 
-double pen_muen::simulate(const pen_context& context,
-			  const fileSpectrum_energySampling& spectrum,
-			  const double simTime,
-			  const double tolerance,
-			  int& seed1, int& seed2,
-			  pen_muen::muenSimTally &tally,
-			  const unsigned long long minHists){
+void pen_muen::simulate(const pen_context& context,
+                        const fileSpectrum_energySampling& spectrum,
+                        const double simTime,
+                        const double tolerance,
+                        int& seed1, int& seed2,
+                        pen_muen::muenSimTally &tally,
+                        const unsigned long long minHists){
 
   //Calculates the muen value for the specified energy
   //
@@ -786,7 +703,8 @@ double pen_muen::simulate(const pen_context& context,
   // tolerance -> Theshold to finish the simulation
   // seed1, seed2 -> Seed pair for this thread
   // tally -> Structure to store tallied results
-  
+  // minHists -> Minimum histories to simulate
+
   //Declare random generator
   pen_rand random;
   //Initialize random
@@ -842,6 +760,7 @@ double pen_muen::simulate(const pen_context& context,
   pen_stopWatch finishWatch(mili2finish);
   finishWatch.start();
 
+  tally.nhist = 0;
   for(unsigned long long nhist = 1; nhist <= ntot; ++nhist){
 
     //Clear stacks
@@ -971,6 +890,9 @@ double pen_muen::simulate(const pen_context& context,
     
   }
 
+  if(tally.nhist == 0)
+    tally.nhist = ntot;
+
   //Store tallied values
   tally.EDPT  = EDPT;
   tally.EDPT2 = EDPT2;
@@ -984,18 +906,6 @@ double pen_muen::simulate(const pen_context& context,
   tally.ET  = ET;
   tally.ET2 = ET2;
 
-  //Calculate muen
-  double FNT  = 1.0/static_cast<double>(tally.nhist);
-  double FG   = EDPT*FNT;
-  
-  double RMU0 = 1.0/(RANGET*FNT);
-  RMU0 = RMU0/mat.RHO;
-
-  double Emean = ET*FNT;
-  
-  double muenVal = FG*RMU0/Emean;
-  
   random.getSeeds(seed1,seed2);
-  return muenVal;
 }
 
