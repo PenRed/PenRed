@@ -55,8 +55,8 @@ py::dict muenResultsToPython(const std::vector<pen_muen::muData>& data){
     E0[i] = data[i].E0;
     muRho[i] = data[i].muRho;
     muen[i] = data[i].muen();
-    f[i] = data[i].f;
-    fg[i] = data[i].fg;
+    f[i] = data[i].f/data[i].E0;
+    fg[i] = data[i].fg/data[i].E0;
     err[i] = data[i].err;
   }
 
