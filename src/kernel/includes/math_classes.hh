@@ -2927,6 +2927,314 @@ namespace penred{
         const std::array<double, 1> position = {x};
         return extractValue(position,value,uncertainty);
       }
+
+
+
+      /**
+       * @brief Extract an N-dimensional spectrum (slice) from this histogram.
+       *
+       * Produces a lower-dimensional histogram whose axes correspond to a chosen
+       * subset of the source dimensions. The remaining ("fixed") dimensions are
+       * sampled at user-supplied coordinates by multilinear interpolation between
+       * adjacent bins.
+       *
+       * ### Axis mapping
+       * Output axis `i` corresponds to source dimension `extractDims[i]`.
+       * `extractDims` may be given in **any order** (it need not be ascending) and
+       * must contain distinct, in-range dimension indices. Passing a permuted
+       * `extractDims` therefore transposes the output axes — see `permute()` for
+       * the pure-permutation case (`nExtract == dim`).
+       *
+       * ### Position convention
+       * `position[k]` is the coordinate for the k-th **non-extracted** source
+       * dimension, walking source dimensions `d = 0 .. dim-1` in ascending order
+       * and skipping the extracted ones. This ordering is independent of the order
+       * of `extractDims`, so a permuted `extractDims` does not change the meaning
+       * of `position`.
+       *
+       * ### Interpolation
+       * Bin values are treated as located at the **lower edge** of their bin
+       * (matching `RegularGrid::bracket`). Along each fixed dimension, the query
+       * coordinate selects a lower bin `lo` and upper bin `hi` with fraction
+       * `t ∈ [0,1]`, and the result is the weighted sum over all `2^(dim-nExtract)`
+       * corners of the fixed-coordinate hypercube:
+       *
+       *     value  = Σ_corners  w_corner * data[corner]
+       *     sigma² = Σ_corners  w_corner² * sigma[corner]²
+       *
+       * where each `w_corner` is the product over fixed dimensions of `t` (upper
+       * edge) or `1-t` (lower edge). Queries outside the grid limits are clamped
+       * to the nearest edge bin (`t = 0`), i.e. no extrapolation is performed.
+       *
+       * Because the weights factorize, a field that is linear in the fixed
+       * coordinates is reproduced **exactly** by the interpolation. For the pure
+       * permutation case (`nExtract == dim`), there are no fixed dimensions, the
+       * single corner has weight 1, and the result is a bit-exact copy of the
+       * source bins in permuted order.
+       *
+       * ### Metadata
+       * The output grid's binning is taken from the source grid's edges for the
+       * selected dimensions. Dimension headers, value header, sigma header, title
+       * and description are copied from `*this`; output dimension header `i` is
+       * the source header for `extractDims[i]`.
+       *
+       * ### Complexity
+       * `O(outBins * 2^(dim - nExtract))` where `outBins` is the total number
+       * of output bins. Note the exponential factor in the number of fixed
+       * dimensions: extracting a 1D spectrum from a high-dimensional histogram is
+       * expensive, whereas extracting most of the dimensions is cheap.
+       *
+       * @tparam nExtract Number of dimensions to keep. Must satisfy
+       *                   `1 <= nExtract <= dim`.
+       *
+       * @param extractDims Source dimensions to keep, in the desired output-axis
+       *                     order. Must be distinct and `< dim`.
+       * @param position     Fixed coordinates for the non-extracted dimensions,
+       *                     in ascending source-dimension order (size
+       *                     `dim - nExtract`).
+       * @param spectrum     Output histogram. Its grid, data, sigma and headers
+       *                     are overwritten on success; left in an unspecified
+       *                     state on error (see notes).
+       *
+       * @return `errors::SUCCESS` on success;
+       *         `errors::DIMENSION_REPEATED` if `extractDims` contains duplicates;
+       *         `errors::DIMENSION_OUT_OF_RANGE` if any `extractDims[i] >= dim`;
+       *         or any error propagated from `spectrum.init(...)`.
+       *
+       * @note `spectrum` must not alias `*this`. In-place extraction is not
+       *       supported because `spectrum.init(...)` would zero the source data
+       *       before it is read.
+       *
+       * @note If `spectrum.init(...)` fails, `spectrum` may be left in a partially
+       *       initialized state; callers should treat it as invalid on error.
+       *
+       * @see extractSpectrum1D, extractSpectrum2D, permute
+       */
+      
+      template<size_t nExtract>
+      typename std::enable_if_t<(nExtract == 0 || nExtract > dim), int>      
+      extractSpectrumND(const std::array<unsigned, nExtract>& extractDims,
+                        const std::array<double, dim - nExtract>& position,
+                        results<type, nExtract, grids::rebind_t<nExtract, Grid>>& spectrum) const{
+        // Handle bad dimensions
+        return errors::DIMENSION_OUT_OF_RANGE;
+      }
+      
+      template<size_t nExtract>
+      typename std::enable_if_t<(nExtract > 0 && nExtract <= dim), int>      
+      extractSpectrumND(const std::array<unsigned, nExtract>& extractDims,
+                        const std::array<double, dim - nExtract>& position,
+                        results<type, nExtract, grids::rebind_t<nExtract, Grid>>& spectrum) const {
+
+        // Validate dimensions to extract
+        for(size_t i = 0; i < nExtract; ++i) {
+          if(extractDims[i] >= dim)
+            return errors::DIMENSION_OUT_OF_RANGE;
+          for(size_t j = i + 1; j < nExtract; ++j) {
+            if(extractDims[i] == extractDims[j])
+              return errors::DIMENSION_REPEATED;
+          }
+        }
+
+        // Build a per-source-dimension mask and a dummy position vector
+        std::array<bool, dim> isExtracted;
+        isExtracted.fill(false);
+        
+        for(size_t i = 0; i < nExtract; ++i)
+          isExtracted[extractDims[i]] = true;
+
+        // Extracted dims get a dummy 0.0 (never read after bracketing)
+        // non-extracted dims consume "position" in ascending source-dim order.
+        std::array<double, dim> auxPos;
+        size_t posIdx = 0;
+        for(size_t d = 0; d < dim; ++d) {
+          if(isExtracted[d])
+            auxPos[d] = 0.0;
+          else
+            auxPos[d] = position[posIdx++];
+        }
+
+        // Bracket the fixed dimensions
+        std::array<unsigned long, dim> lowerIdx{}, upperIdx{};
+        std::array<double, dim> fractions{};
+        if(dim > nExtract)
+          this->grid.bracket(auxPos, lowerIdx, upperIdx, fractions);
+
+        // Build the output grid from the source grid (only extracted dims)
+        std::array<unsigned long, nExtract> spectrumBins;
+        std::array<std::vector<double>, nExtract> spectrumEdges;
+        const std::array<std::vector<double>, dim> sourceEdges = this->grid.getInitEdges();
+        for(size_t i = 0; i < nExtract; ++i) {
+          spectrumBins[i]  = this->grid.nBins[extractDims[i]];
+          spectrumEdges[i] = sourceEdges[extractDims[i]];
+        }
+        int err = spectrum.init(spectrumBins, spectrumEdges);
+        if(err != errors::SUCCESS) return err;
+
+        // Copy metadata
+        for(size_t i = 0; i < nExtract; ++i)
+          spectrum.setDimHeader(i, this->headers[extractDims[i]]);
+        spectrum.setValueHeader(this->headers[dim]);
+        spectrum.setSigmaHeader(this->headers[dim+1]);
+        spectrum.title       = this->title;
+        spectrum.description = this->description;
+
+        // Precompute the fixed-dimension map
+        constexpr size_t nFixed = dim - nExtract;
+        const unsigned long nCorners = 1ul << nFixed;
+
+        std::array<size_t, nFixed> fixedDims{};
+        size_t kfixed = 0;
+        for(size_t d = 0; d < dim; ++d)
+          if(!isExtracted[d]) fixedDims[kfixed++] = d;
+
+        // Iterate over every output bin and interpolate
+        const unsigned long outBins = spectrum.totalBins();
+        for(unsigned long ibin = 0; ibin < outBins; ibin++) {
+
+          // Decode ibin into per-extracted-dim indices. Dim 0 is fastest-varying
+          std::array<unsigned long, nExtract> outIdx;
+          unsigned long remainder = ibin;
+          for(size_t i = 0; i < nExtract; ++i) {
+            outIdx[i] = remainder % spectrumBins[i];
+            remainder /= spectrumBins[i];
+          }
+
+          double value  = 0.0;
+          double sigma2 = 0.0;
+
+          for(unsigned long corner = 0; corner < nCorners; ++corner) {
+            std::array<unsigned long, dim> idx;
+            double weight = 1.0;
+
+            // Extracted dims are fixed within outIdx[i]
+            for(size_t i = 0; i < nExtract; ++i)
+              idx[extractDims[i]] = outIdx[i];
+
+            // Fixed dims takes lower/upper per corner bit
+            for(size_t k = 0; k < nFixed; ++k) {
+              const size_t d = fixedDims[k];
+              const bool useUpper = (corner >> k) & 1;
+              idx[d] = useUpper ? upperIdx[d] : lowerIdx[d];
+              weight *= useUpper ? fractions[d] : (1.0 - fractions[d]);
+            }
+
+            const unsigned long globIdx = this->getGlobalIndex(idx);
+            value  += weight * static_cast<double>(data[globIdx]);
+            sigma2 += weight * weight * sigma[globIdx] * sigma[globIdx];
+          }
+
+          spectrum.data[ibin]  = static_cast<type>(value);
+          spectrum.sigma[ibin] = std::sqrt(sigma2);
+        }
+
+        return errors::SUCCESS;
+      }
+
+      /**
+       * @brief Return a copy of this histogram with its axes permuted.
+       *
+       * Equivalent to `extractSpectrumND<dim>(perm, {}, out)` with
+       * `nExtract == dim`: since there are no fixed dimensions, the corner loop
+       * reduces to a single weight-1 term and the result is a **bit-exact**
+       * permutation of the source bins (no interpolation is performed).
+       *
+       * ### Axis mapping
+       * `perm[i]` is the source dimension that becomes output axis `i`. `perm`
+       * must be a permutation of `{0, 1, ..., dim-1}`; any other array is
+       * rejected (see return codes). The inverse mapping is: output axis `i` holds
+       * source dimension `perm[i]`, so reading output index tuple `(o_0, ..., o_{d-1})`
+       * returns source bin `(s_0, ..., s_{d-1})` where `s_{perm[i]} = o_i`.
+       *
+       * ### Metadata
+       * Output dimension header `i` is the source header for `perm[i]`. Value
+       * header, sigma header, title and description are copied from `*this`.
+       *
+       * ### Cost
+       * `O(totalBins)` — a single pass, no interpolation, no corner loop
+       * overhead beyond the permutation itself.
+       *
+       * @param perm Source dimension for each output axis. Must be a permutation
+       *             of `{0, ..., dim-1}`.
+       * @param out  Output histogram. Overwritten on success; `out` must not
+       *             alias `*this`.
+       *
+       * @return `errors::SUCCESS` on success;
+       *         `errors::DIMENSION_REPEATED` if `perm` contains duplicates;
+       *         `errors::DIMENSION_OUT_OF_RANGE` if any `perm[i] >= dim`;
+       *         or any error propagated from `out.init(...)`.
+       *
+       * @note This is a *permutation*, not a transpose-with-interpolation. Since
+       *       `n_extract == dim`, no fixed coordinates exist and the result is a
+       *       pure reindexing of `data` and `sigma`; floating-point values are
+       *       preserved bit-for-bit.
+       *
+       * @note `out` must not alias `*this`. In-place permutation is not supported
+       *       because `out.init(...)` would zero the source before it is read.
+       *
+       * @see extractSpectrumND
+       *
+       */
+      
+      template<size_t auxDim = dim>
+      typename std::enable_if_t<(auxDim >= 1 && dim >= 1), int>
+      permute(const std::array<unsigned, dim>& perm,
+              results<type, dim, grids::rebind_t<dim, Grid>>& out) const {
+        return extractSpectrumND<dim>(perm, std::array<double, 0>{}, out);
+      }
+
+      /**
+       * @brief Extract a 2D spectrum (plane) from this histogram.
+       *
+       * Convenience wrapper around `extractSpectrumND<2>`. Output axis 0
+       * corresponds to source dimension `dim1`, output axis 1 to source dimension
+       * `dim2`. The two dimensions may be given in any order; passing
+       * `extractSpectrum2D(2, 0, ...)` produces a plane whose first axis is source
+       * dimension 2 and whose second axis is source dimension 0 (i.e. the transpose
+       * of `extractSpectrum2D(0, 2, ...)`).
+       *
+       * ### Position convention
+       * `position[k]` is the coordinate for the k-th non-extracted source
+       * dimension, walking `d = 0 .. dim-1` and skipping `dim1` and `dim2`. This
+       * is independent of the order of `dim1` and `dim2`; see `extractSpectrumND`
+       * for details.
+       *
+       * ### Interpolation
+       * Same multilinear scheme as `extractSpectrumND`: values at bin lower edges,
+       * `2^(dim-2)` corners per output bin, uncertainties combined in quadrature
+       * with squared weights, no extrapolation outside the limits. A field linear
+       * in the fixed coordinates is reproduced exactly.
+       *
+       * ### Metadata
+       * Output dimension headers are the source headers for `dim1` and `dim2`
+       * (in that order). Value/sigma headers, title and description are copied
+       * from `*this`.
+       *
+       * @tparam auxDim SFINAE helper; must equal `dim` and `dim >= 2`.
+       *
+       * @param dim1     Source dimension for output axis 0.
+       * @param dim2     Source dimension for output axis 1.
+       * @param position Fixed coordinates for the non-extracted dimensions
+       *                 (size `dim - 2`), in ascending source-dimension order.
+       * @param spectrum Output 2D histogram.
+       *
+       * @return `errors::DIMENSION_REPEATED` if `dim1 == dim2`;
+       *         `errors::DIMENSION_OUT_OF_RANGE` if `dim1 >= dim` or `dim2 >= dim`;
+       *         otherwise as `extractSpectrumND<2>`.
+       *
+       * @note `spectrum` must not alias `*this`.
+       *
+       * @see extractSpectrumND, extractSpectrum1D, permute
+       *
+       */
+      template<size_t auxDim = dim>
+      typename std::enable_if_t<(auxDim >= 2 && dim >= 2), int>
+      extractSpectrum2D(const unsigned dim1, const unsigned dim2,
+                        const std::array<double, dim-2>& position,
+                        results<type, 2, grids::rebind_t<2, Grid>>& spectrum) const {
+        const std::array<unsigned, 2> extractDims = {dim1, dim2};
+        return extractSpectrumND<2>(extractDims, position, spectrum);
+      }
       
       /**
        * Extract a 1D spectrum along a specified dimension at a fixed position
@@ -2961,90 +3269,9 @@ namespace penred{
       extractSpectrum1D(const unsigned spectrumDim,
                         const std::array<double, dim-1>& position,
                         results<type, 1, grids::rebind_t<1,Grid>>& spectrum) const {
-    
-        // Validate spectrum dimension
-        if(spectrumDim >= dim) {
-          return errors::DIMENSION_OUT_OF_RANGE;
-        }
 
-        //Create an auxiliary position vector with all dimensions
-        std::array<double, dim> auxPos; 
-        for(size_t d = 0; d < spectrumDim; ++d){
-          auxPos[d] = position[d];
-        }
-        auxPos[spectrumDim] = 1.0e-35; //dummy
-        for(size_t d = spectrumDim+1; d < dim; ++d){
-          auxPos[d] = position[d-1];
-        }
-        
-        // Find bracketing indices and fractions for fixed dimensions
-          
-        std::array<unsigned long, dim> lowerIdx;
-        std::array<unsigned long, dim> upperIdx;
-        std::array<double, dim> fractions;
-
-        this->grid.bracket(auxPos, lowerIdx, upperIdx, fractions);
-    
-        // For the spectrum dimension, we'll iterate over all bins
-        lowerIdx[spectrumDim] = 0;
-        upperIdx[spectrumDim] = 0;
-        fractions[spectrumDim] = 0.0;
-    
-        // Initialize 1D spectrum
-        std::array<unsigned long, 1> spectrumBins = {this->getNBins(spectrumDim)};
-        std::array<std::vector<double>, 1> spectrumEdges = {this->grid.getInitEdges()[spectrumDim]};
-        int err = spectrum.init(spectrumBins, spectrumEdges);
-        if(err != errors::SUCCESS) {
-          return err;
-        }
-    
-        // Copy headers
-        spectrum.setDimHeader(0, this->headers[spectrumDim]);
-        spectrum.setValueHeader(this->headers[dim]);
-        spectrum.setSigmaHeader(this->headers[dim+1]);
-        spectrum.title = this->title;
-        spectrum.description = this->description;
-    
-        // Number of corners in the interpolation hypercube
-        const unsigned long nCorners = 1ul << (dim - 1ul);
-    
-        // Iterate over all bins in the spectrum dimension
-        for(unsigned long ibin = 0; ibin < this->getNBins(spectrumDim); ++ibin) {
-          double value = 0.0;
-          double sigma2 = 0.0;
-        
-          // Multi-linear interpolation
-          for(unsigned long corner = 0; corner < nCorners; ++corner) {
-            std::array<unsigned long, dim> idx;
-            double weight = 1.0;
-            
-            // Build index for this corner
-            size_t bitPos = 0;
-            for(size_t d = 0; d < dim; ++d) {
-              if(d == spectrumDim) {
-                idx[d] = ibin;
-              }
-              else {
-                bool useUpper = (corner >> bitPos) & 1;
-                idx[d] = useUpper ? upperIdx[d] : lowerIdx[d];
-                weight *= useUpper ? fractions[d] : (1.0 - fractions[d]);
-                bitPos++;
-              }
-            }
-            
-            unsigned long globIdx = this->getGlobalIndex(idx);
-            value += weight * static_cast<double>(data[globIdx]);
-            sigma2 += weight * weight * sigma[globIdx] * sigma[globIdx];
-          }
-        
-          spectrum.data[ibin] = static_cast<type>(value);
-          spectrum.sigma[ibin] = std::sqrt(sigma2);
-        }
-    
-        // Copy description
-        spectrum.description = this->description;
-    
-        return errors::SUCCESS;
+        const std::array<unsigned, 1> extractDims = {spectrumDim};
+        return extractSpectrumND<1>(extractDims, position, spectrum);
       }
 
       inline int extractSpectrum1D(const unsigned spectrumDim,
