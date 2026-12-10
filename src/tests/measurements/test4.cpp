@@ -128,6 +128,23 @@ void fillLinearND(penred::measurements::results<double, Dim>& res,
   });
 }
 
+template<size_t Dim, class Grid>
+void fillLinearAtLowerEdges(
+    penred::measurements::results<double, Dim, Grid>& res,
+    const std::array<double, Dim>& coeff,
+    const double offset,
+    const double sigmaValue = 0.1) {
+  const auto& grid = res.readGrid();
+  res.forEach([&](unsigned long idx,
+                  const std::array<unsigned long, Dim>& localIdx) {
+    double v = offset;
+    for(size_t d = 0; d < Dim; ++d)
+      v += coeff[d] * grid.binLower(d, localIdx[d]);
+    res.data[idx] = v;
+    res.sigma[idx] = sigmaValue;
+  });
+}
+
 // Bin-center coordinate along a given dimension, for a given local index.
 inline double binCenter(const penred::measurements::results<double, 1>& r,
                         unsigned long i) {
@@ -777,6 +794,199 @@ void testExtractSpectrumND_fullIsPermutation(TestSuite& ts) {
   ts.assertTrue(ok, "identity permutation is bit-exact");
 }
 
+void testExtractSpectrumND_4Dto2D_reorderedAxes(TestSuite& ts) {
+  ts.startTest("extractSpectrumND - 4D to 2D reordered axes");
+
+  std::array<unsigned long, 4> bins = {{3, 4, 5, 6}};
+  std::array<std::pair<double,double>, 4> limits = {{
+    {-1.0, 2.0}, {10.0, 14.0}, {20.0, 25.0}, {30.0, 36.0}
+  }};
+  penred::measurements::results<double, 4> grid;
+  grid.init(bins, limits);
+  const std::array<double, 4> coeff = {{1.0, 2.0, 3.0, 4.0}};
+  fillLinearND<4>(grid, coeff, 5.0, 0.25);
+
+  // Output axis 0 is source dim 3 and output axis 1 is source dim 1.
+  // Fixed positions are supplied in ascending source-dimension order: dims 0, 2.
+  penred::measurements::results<double, 2> spectrum;
+  const int err = grid.extractSpectrumND<2>(
+      std::array<unsigned, 2>{{3, 1}},
+      std::array<double, 2>{{0.25, 22.5}}, spectrum);
+  ts.assertEqual(penred::measurements::errors::SUCCESS, err, "SUCCESS");
+  ts.assertEqual(6ul, spectrum.getNBins(0), "source dim 3 becomes output axis 0");
+  ts.assertEqual(4ul, spectrum.getNBins(1), "source dim 1 becomes output axis 1");
+
+  bool valuesOk = true;
+  bool sigmaOk = true;
+  for(unsigned long j = 0; j < 4; ++j) {
+    for(unsigned long i = 0; i < 6; ++i) {
+      // The interpolation coordinate is based on bin edges, while values are
+      // stored at bin centers: x0=0.75 and x2=23.0 are the interpolated
+      // coordinates represented by the two fixed dimensions.
+      const double x0 = 0.75;
+      const double x1 = 10.0 + (j + 0.5);
+      const double x2 = 23.0;
+      const double x3 = 30.0 + (i + 0.5);
+      const std::array<unsigned long, 2> outIdx = {{i, j}};
+      const unsigned long out = spectrum.getGlobalIndex(outIdx);
+      const double expected = 5.0 + coeff[0]*x0 + coeff[1]*x1
+                            + coeff[2]*x2 + coeff[3]*x3;
+      if(std::abs(spectrum.data[out] - expected) > 1.0e-12)
+        valuesOk = false;
+      const double expectedSigma = 0.25 * std::sqrt(0.3125);
+      if(std::abs(spectrum.sigma[out] - expectedSigma) > 1.0e-12)
+        sigmaOk = false;
+    }
+  }
+  ts.assertTrue(valuesOk, "reordered 2D extraction preserves linear field");
+  ts.assertTrue(sigmaOk, "multilinear uncertainty uses squared weights");
+}
+
+void testExtractSpectrum2D_wrapper(TestSuite& ts) {
+  ts.startTest("extractSpectrum2D - wrapper and validation");
+
+  std::array<unsigned long, 3> bins = {{3, 4, 5}};
+  std::array<std::pair<double,double>, 3> limits = {{
+    {0.0, 3.0}, {10.0, 14.0}, {20.0, 25.0}
+  }};
+  penred::measurements::results<double, 3> grid;
+  grid.init(bins, limits);
+  fillLinearND<3>(grid, {{1.0, 2.0, 3.0}}, 7.0, 0.2);
+
+  penred::measurements::results<double, 2> wrapper, direct;
+  const int wrapped = grid.extractSpectrum2D(
+      2, 0, std::array<double, 1>{{12.5}}, wrapper);
+  const int nd = grid.extractSpectrumND<2>(
+      std::array<unsigned, 2>{{2, 0}}, std::array<double, 1>{{12.5}}, direct);
+  ts.assertEqual(penred::measurements::errors::SUCCESS, wrapped, "wrapper SUCCESS");
+  ts.assertEqual(penred::measurements::errors::SUCCESS, nd, "direct SUCCESS");
+
+  bool same = wrapper.getNBins() == direct.getNBins();
+  for(unsigned long i = 0; i < wrapper.getNBins() && same; ++i) {
+    if(wrapper.data[i] != direct.data[i] || wrapper.sigma[i] != direct.sigma[i])
+      same = false;
+  }
+  ts.assertTrue(same, "wrapper matches extractSpectrumND");
+
+  ts.assertEqual(penred::measurements::errors::DIMENSION_REPEATED,
+                 grid.extractSpectrum2D(
+                     1, 1, std::array<double, 1>{{12.5}}, wrapper),
+                 "repeated dimensions rejected");
+  ts.assertEqual(penred::measurements::errors::DIMENSION_OUT_OF_RANGE,
+                 grid.extractSpectrum2D(
+                     3, 0, std::array<double, 1>{{12.5}}, wrapper),
+                 "out-of-range dimension rejected");
+}
+
+void testExtractSpectrumND_boundaryClamping(TestSuite& ts) {
+  ts.startTest("extractSpectrumND - boundary clamping");
+
+  std::array<unsigned long, 3> bins = {{2, 3, 2}};
+  std::array<std::pair<double,double>, 3> limits = {{
+    {0.0, 2.0}, {10.0, 13.0}, {20.0, 22.0}
+  }};
+  penred::measurements::results<double, 3> grid;
+  grid.init(bins, limits);
+  fillLinearND<3>(grid, {{1.0, 10.0, 100.0}}, 0.0, 0.6);
+
+  penred::measurements::results<double, 1> lower, upper;
+  ts.assertEqual(penred::measurements::errors::SUCCESS,
+                 grid.extractSpectrumND<1>(
+                     std::array<unsigned, 1>{{1}},
+                     std::array<double, 2>{{-1.0, 99.0}}, lower),
+                 "lower/upper out-of-range positions accepted");
+  ts.assertEqual(penred::measurements::errors::SUCCESS,
+                 grid.extractSpectrumND<1>(
+                     std::array<unsigned, 1>{{1}},
+                     std::array<double, 2>{{3.0, 23.0}}, upper),
+                 "upper out-of-range positions accepted");
+
+  bool valuesOk = true;
+  bool sigmaOk = true;
+  for(unsigned long j = 0; j < 3; ++j) {
+    const double y = 10.0 + (j + 0.5);
+    const double expectedLower = 1.0*0.5 + 10.0*y + 100.0*21.5;
+    const double expectedUpper = 1.0*1.5 + 10.0*y + 100.0*21.5;
+    if(std::abs(lower.data[j] - expectedLower) > 1.0e-12 ||
+       std::abs(upper.data[j] - expectedUpper) > 1.0e-12)
+      valuesOk = false;
+    if(std::abs(lower.sigma[j] - 0.6) > 1.0e-12 ||
+       std::abs(upper.sigma[j] - 0.6) > 1.0e-12)
+      sigmaOk = false;
+  }
+  ts.assertTrue(valuesOk, "clamping selects the nearest boundary bins");
+  ts.assertTrue(sigmaOk, "clamping preserves boundary uncertainty");
+}
+
+void testExtractSpectrumND_variableGrid(TestSuite& ts) {
+  ts.startTest("extractSpectrumND - variable grid");
+
+  using VariableResults =
+      penred::measurements::results<double, 3, penred::grids::VariableGrid<3>>;
+  std::array<unsigned long, 3> bins = {{2, 2, 2}};
+  std::array<std::vector<double>, 3> edges = {{
+    {0.0, 1.0, 4.0},
+    {-2.0, 0.0, 5.0},
+    {10.0, 11.0, 15.0}
+  }};
+
+  VariableResults grid;
+  grid.init(bins, edges);
+  fillLinearAtLowerEdges(grid, {{1.0, 10.0, 100.0}}, 7.0, 0.4);
+
+  using VariableResults2D =
+      penred::measurements::results<double, 2, penred::grids::VariableGrid<2>>;
+  VariableResults2D plane;
+  int err = grid.extractSpectrumND<2>(
+      std::array<unsigned, 2>{{2, 0}},
+      std::array<double, 1>{{-1.0}}, plane);
+  ts.assertEqual(penred::measurements::errors::SUCCESS, err, "2D extraction SUCCESS");
+
+  const auto planeEdges = plane.readGrid().getInitEdges();
+  ts.assertTrue(planeEdges[0] == edges[2] && planeEdges[1] == edges[0],
+                "selected nonuniform edges preserved in output order");
+
+  bool valuesOk = true;
+  bool sigmaOk = true;
+  for(unsigned long j = 0; j < bins[0]; ++j) {
+    for(unsigned long i = 0; i < bins[2]; ++i) {
+      const std::array<unsigned long, 2> outIdx = {{i, j}};
+      const unsigned long out = plane.getGlobalIndex(outIdx);
+      const double expected = 7.0 + 1.0*edges[0][j]
+                                  + 10.0*(-1.0) + 100.0*edges[2][i];
+      if(std::abs(plane.data[out] - expected) > 1.0e-12)
+        valuesOk = false;
+      if(std::abs(plane.sigma[out] - 0.4*std::sqrt(0.5)) > 1.0e-12)
+        sigmaOk = false;
+    }
+  }
+  ts.assertTrue(valuesOk, "nonuniform-grid interpolation preserves linear field");
+  ts.assertTrue(sigmaOk, "nonuniform-grid uncertainty uses interpolation weights");
+
+  penred::measurements::results<double, 1,
+                               penred::grids::VariableGrid<1>> spectrum;
+  err = grid.extractSpectrum1D(
+      1, std::array<double, 2>{{0.5, 10.5}}, spectrum);
+  ts.assertEqual(penred::measurements::errors::SUCCESS, err, "1D extraction SUCCESS");
+  ts.assertTrue(spectrum.readGrid().getInitEdges()[0] == edges[1],
+                "1D extraction preserves the selected nonuniform edges");
+
+  const double expectedSigma =
+      0.4 * std::sqrt((0.5*0.5 + 0.5*0.5)
+                    * (0.5*0.5 + 0.5*0.5));
+  bool spectrumOk = true;
+  for(unsigned long j = 0; j < bins[1]; ++j) {
+    const double expected = 7.0 + 1.0*0.5
+                                + 10.0*edges[1][j]
+                                + 100.0*10.5;
+    if(std::abs(spectrum.data[j] - expected) > 1.0e-12 ||
+       std::abs(spectrum.sigma[j] - expectedSigma) > 1.0e-12)
+      spectrumOk = false;
+  }
+  ts.assertTrue(spectrumOk,
+                "1D nonuniform-grid extraction interpolates values and sigma");
+}
+
 void testPermute_3D_transpose(TestSuite& ts) {
   ts.startTest("permute - 3D transpose (0,2,1)");
 
@@ -912,6 +1122,10 @@ int main() {
     testExtractSpectrumND_errors(ts);
     testExtractSpectrumND_metadata(ts);
     testExtractSpectrumND_fullIsPermutation(ts);
+    testExtractSpectrumND_4Dto2D_reorderedAxes(ts);
+    testExtractSpectrum2D_wrapper(ts);
+    testExtractSpectrumND_boundaryClamping(ts);
+    testExtractSpectrumND_variableGrid(ts);
 
     // permute tests
     testPermute_3D_transpose(ts);
