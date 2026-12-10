@@ -3011,14 +3011,6 @@ namespace penred{
        * @see extractSpectrum1D, extractSpectrum2D, permute
        */
       
-      template<size_t nExtract>
-      typename std::enable_if_t<(nExtract == 0 || nExtract > dim), int>      
-      extractSpectrumND(const std::array<unsigned, nExtract>& extractDims,
-                        const std::array<double, dim - nExtract>& position,
-                        results<type, nExtract, grids::rebind_t<nExtract, Grid>>& spectrum) const{
-        // Handle bad dimensions
-        return errors::DIMENSION_OUT_OF_RANGE;
-      }
       
       template<size_t nExtract>
       typename std::enable_if_t<(nExtract > 0 && nExtract <= dim), int>      
