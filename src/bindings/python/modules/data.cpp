@@ -265,6 +265,34 @@ Raises:
   }
 };
 
+// Spectrum extraction methods registration
+
+template<size_t ExtractedDim, size_t Dim, typename T, typename PyClass,
+         typename Grid, bool Enabled = (ExtractedDim < Dim)>
+struct spectrumConvenienceMethods;
+
+template<size_t ExtractedDim, size_t Dim, typename T, typename PyClass,
+         typename Grid>
+struct spectrumConvenienceMethods<ExtractedDim, Dim, T, PyClass, Grid, true>{
+  static void add(PyClass& cls){
+    const std::string name =
+        "extractSpectrum" + std::to_string(ExtractedDim) + "D";
+    cls.def(
+        name.c_str(),
+        &extractSpectrumFixed<ExtractedDim, T, Dim, Grid>,
+        py::arg("extract_dims"),
+        py::arg("positions"),
+        "Extract an N-dimensional spectrum. Output axes follow extract_dims.");
+    spectrumConvenienceMethods<ExtractedDim + 1, Dim, T, PyClass, Grid>::add(cls);
+  }
+};
+
+template<size_t ExtractedDim, size_t Dim, typename T, typename PyClass,
+         typename Grid>
+struct spectrumConvenienceMethods<ExtractedDim, Dim, T, PyClass, Grid, false>{
+  static void add(PyClass&) {}
+};
+
 // * Register templates
 
 template <typename T, std::size_t D, template<std::size_t> class GridTemplate>
@@ -462,10 +490,42 @@ Args:
     positions (list): Positions for the remaining dimensions. The spectrum dimension is not included. Therefore, the position list must have nDim-1 elements, where nDim is the maximum dimensions for the current results object.
 
 Returns:
-    A tuple containing the interpolated spectrum values and uncertainties.
+    A 1D results object containing the interpolated spectrum values,
+    uncertainties, and metadata.
 
 Raises:
     ValueError: If the interpolation fails.
+)")
+.def("extractSpectrumND", &extractSpectrumND<T,D,Grid>,
+     py::arg("extract_dims"),
+     py::arg("positions"),
+     R"(
+Extract an N-dimensional spectrum from the result.
+
+Args:
+    extract_dims (list): Source dimensions to retain, in output-axis order.
+    positions (list): Coordinates for the non-extracted source dimensions,
+        ordered by source dimension and excluding extract_dims.
+
+Returns:
+    A results object with the requested dimensionality.
+
+Raises:
+    ValueError: If dimensions, positions, or interpolation are invalid.
+)")
+.def("permute", &permuteResults<T,D,Grid>,
+     py::arg("permutation"),
+     R"(
+Return a copy with its axes permuted.
+
+Args:
+    permutation (list): Source dimension for each output axis.
+
+Returns:
+    A results object with permuted axes.
+
+Raises:
+    ValueError: If permutation is invalid.
 )")
 .def("interpolateND",
      [](const R& obj) {
@@ -719,6 +779,7 @@ Raises:
 
   // Add the dimension-specific methods.
   specialMethods<T, D, py::class_<R>, Grid>::add(cls);
+  spectrumConvenienceMethods<2, D, T, py::class_<R>, Grid>::add(cls);
 }
 
 // Forward declaration of the recursion.

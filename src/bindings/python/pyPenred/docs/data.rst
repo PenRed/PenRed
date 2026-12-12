@@ -46,6 +46,12 @@ They all share the same interface; only the dimensionality of the
 underlying buffer differs. See :class:`~pyPenred.data.results` below
 for the full method reference.
 
+Spectrum extraction methods return results objects matching the extracted
+dimensionality. ``extractSpectrum1D`` returns ``results1D``; the
+dimension-specific ``extractSpectrum2D`` through ``extractSpectrumND``
+methods return the corresponding higher-dimensional results class. This
+preserves values, uncertainties, grid metadata, and headers.
+
 Variable-grid results
 ---------------------
 

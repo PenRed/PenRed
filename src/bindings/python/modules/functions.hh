@@ -344,20 +344,115 @@ pybind11::tuple extractValue(const penred::measurements::results<T, dim, Grid>& 
   return ret;
 }
 
-template<typename T, size_t dim, class Grid>
-pybind11::tuple extractSpectrum1D(const penred::measurements::results<T, dim, Grid>& obj,
-                                  const unsigned spectrumDim,
-                                  const std::array<double, dim-1>& position){
-  penred::measurements::results<T, 1, penred::grids::rebind_t<1, Grid>> spectrum;
+// + Spectrum extract functions
 
-  int err = obj.extractSpectrum1D(spectrumDim, position, spectrum);
+template<size_t extractedDim, typename T, size_t dim, class Grid>
+penred::measurements::results<T, extractedDim, penred::grids::rebind_t<extractedDim, Grid>>
+extractSpectrumNDResult(const penred::measurements::results<T, dim, Grid>& obj,
+                        const std::vector<unsigned>& extractDims,
+                        const std::vector<double>& position) {
+  if(extractDims.size() != extractedDim ||
+     position.size() != dim - extractedDim)
+    throw pybind11::value_error("The number of extracted dimensions "
+                                "and positions is inconsistent.");
+
+  std::array<unsigned, extractedDim> dims;
+  std::array<double, dim - extractedDim> pos;
+  std::copy(extractDims.begin(), extractDims.end(), dims.begin());
+  for(size_t i = 0; i < dim - extractedDim; ++i)
+    pos[i] = position[i];
+
+  penred::measurements::results<T, extractedDim, penred::grids::rebind_t<extractedDim, Grid>> spectrum;
+  
+  const int err = obj.template extractSpectrumND<extractedDim>(dims, pos, spectrum);
   if(err != penred::measurements::errors::SUCCESS) {
-    std::string errorMsg("Error extracting interpolated spectrum from results. ");
+    std::string errorMsg("Error extracting N-dimensional spectrum. ");
     errorMsg += penred::measurements::errorToString(err);
     throw pybind11::value_error(errorMsg.c_str());
   }
+  return spectrum;
+}
 
-  return result2numpy(spectrum, false, false);
+template<size_t extractedDim, typename T, size_t dim, class Grid>
+penred::measurements::results<T, extractedDim, penred::grids::rebind_t<extractedDim, Grid>>
+extractSpectrumFixed(const penred::measurements::results<T, dim, Grid>& obj,
+                     const std::array<unsigned, extractedDim>& extractDims,
+                     const std::array<double, dim - extractedDim>& position) {
+  penred::measurements::results<T, extractedDim, penred::grids::rebind_t<extractedDim, Grid>> spectrum;
+  const int err =
+    obj.template extractSpectrumND<extractedDim>(extractDims, position, spectrum);
+  if(err != penred::measurements::errors::SUCCESS) {
+    std::string errorMsg("Error extracting N-dimensional spectrum. ");
+    errorMsg += penred::measurements::errorToString(err);
+    throw pybind11::value_error(errorMsg.c_str());
+  }
+  return spectrum;
+}
+
+template<size_t extractedDim, size_t dim, typename T, class Grid>
+struct extractSpectrumNDDispatcher {
+  static pybind11::object call(const penred::measurements::results<T, dim, Grid>& obj,
+                               const std::vector<unsigned>& extractDims,
+                               const std::vector<double>& position) {
+    if(extractDims.size() == extractedDim)
+      return pybind11::cast(extractSpectrumNDResult<extractedDim>(obj,
+                                                                  extractDims,
+                                                                  position));
+    return extractSpectrumNDDispatcher<extractedDim+1, dim, T, Grid>::call(obj,
+                                                                           extractDims,
+                                                                           position);
+  }
+};
+
+template<size_t dim, typename T, class Grid>
+struct extractSpectrumNDDispatcher<dim, dim, T, Grid> {
+  static pybind11::object call(const penred::measurements::results<T, dim, Grid>& obj,
+                               const std::vector<unsigned>& extractDims,
+                               const std::vector<double>& position) {
+    if(extractDims.size() == dim)
+      return pybind11::cast(extractSpectrumNDResult<dim>(obj, extractDims, position));
+    throw pybind11::value_error("The number of extracted dimensions "
+                                "must be between 1 and the result dimension.");
+  }
+};
+
+template<typename T, size_t dim, class Grid>
+pybind11::object extractSpectrumND(const penred::measurements::results<T, dim, Grid>& obj,
+                                   const std::vector<unsigned>& extractDims,
+                                   const std::vector<double>& position) {
+  if(extractDims.empty() || extractDims.size() > dim)
+    throw
+      pybind11::value_error("The number of extracted dimensions must be "
+                            "between 1 and the result dimension.");
+  return extractSpectrumNDDispatcher<1, dim, T, Grid>::call(obj, extractDims, position);
+}
+
+template<typename T, size_t dim, class Grid>
+penred::measurements::results<T, dim, Grid>
+permuteResults(const penred::measurements::results<T, dim, Grid>& obj,
+               const std::vector<unsigned>& permutation) {
+  if(permutation.size() != dim)
+    throw pybind11::value_error("A permutation must contain "
+                                "one entry per dimension.");
+
+  std::array<unsigned, dim> perm;
+  std::copy(permutation.begin(), permutation.end(), perm.begin());
+  penred::measurements::results<T, dim, Grid> output;
+  const int err = obj.permute(perm, output);
+  if(err != penred::measurements::errors::SUCCESS) {
+    std::string errorMsg("Error permuting results. ");
+    errorMsg += penred::measurements::errorToString(err);
+    throw pybind11::value_error(errorMsg.c_str());
+  }
+  return output;
+}
+
+template<typename T, size_t dim, class Grid>
+penred::measurements::results<T, 1, penred::grids::rebind_t<1, Grid>>
+extractSpectrum1D(const penred::measurements::results<T, dim, Grid>& obj,
+                  const unsigned spectrumDim,
+                  const std::array<double, dim-1>& position){
+  return extractSpectrumFixed<1>(obj, std::array<unsigned, 1>{spectrumDim}, position);
 }
 
 #endif

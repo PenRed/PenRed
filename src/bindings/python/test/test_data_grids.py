@@ -90,8 +90,10 @@ class ResultsGridTests(unittest.TestCase):
         self.assertEqual(len(regular.extractValue([1.0, 1.0])), 2)
         self.assertEqual(len(regular.extractValue2D(1.0, 1.0)), 2)
 
-        spectrum, spectrum_sigma = regular.extractSpectrum1D(0, [1.0])
-        self.assertEqual(spectrum.shape, (3,))
+        spectrum = regular.extractSpectrum1D(0, [1.0])
+        self.assertIsInstance(spectrum, data.results1D)
+        spectrum_values, spectrum_sigma, _, _, _ = spectrum.data()
+        self.assertEqual(spectrum_values.shape, (3,))
         self.assertEqual(spectrum_sigma.shape, (3,))
 
         difference = regular.subtract(regular)
@@ -157,6 +159,64 @@ class ResultsGridTests(unittest.TestCase):
             ],
         )
         self.assertIsInstance(result_1d.to1D(), data.results1D)
+
+    def test_nd_spectrum_and_permutation_return_results(self):
+        values = np.arange(24.0).reshape(2, 3, 4)
+        sigma = np.full(values.shape, 0.25)
+        result = data.results3D()
+        result.fill(
+            values,
+            sigma,
+            [(0.0, 2.0, "z"), (0.0, 3.0, "y"), (0.0, 4.0, "x")],
+            "value",
+        )
+
+        plane = result.extractSpectrumND([2, 0], [1.5])
+        self.assertIsInstance(plane, data.results2D)
+        plane_values, plane_sigma, plane_x, plane_z, value_header, _ = plane.data()
+        self.assertEqual(plane_values.shape, (4, 2))
+        np.testing.assert_array_equal(
+            plane_values,
+            ((values[:, 1, :] + values[:, 2, :]) / 2.0).transpose(1, 0),
+        )
+        np.testing.assert_allclose(
+            plane_sigma,
+            np.full((4, 2), 0.25 / np.sqrt(2.0)),
+        )
+        self.assertEqual(plane_x, (0.0, 4.0, "x"))
+        self.assertEqual(plane_z, (0.0, 2.0, "z"))
+        self.assertEqual(value_header, "value")
+
+        named_plane = result.extractSpectrum2D([2, 0], [1.5])
+        self.assertIsInstance(named_plane, data.results2D)
+        np.testing.assert_array_equal(named_plane.data()[0], plane_values)
+
+        permuted = result.permute([2, 0, 1])
+        self.assertIsInstance(permuted, data.results3D)
+        np.testing.assert_array_equal(
+            permuted.data()[0],
+            values.transpose(1, 2, 0),
+        )
+        self.assertEqual(
+            tuple(permuted.data()[2:5]),
+            ((0.0, 3.0, "y"), (0.0, 4.0, "x"), (0.0, 2.0, "z")),
+        )
+
+    def test_nd_spectrum_rejects_invalid_dimensions(self):
+        result = data.results3D()
+        values = np.ones((2, 2, 2))
+        result.fill(values, values, [(0.0, 2.0, "z")] * 3)
+
+        with self.assertRaises(ValueError):
+            result.extractSpectrumND([], [0.5, 0.5, 0.5])
+        with self.assertRaises(ValueError):
+            result.extractSpectrumND([0, 0], [0.5])
+        with self.assertRaises(ValueError):
+            result.extractSpectrumND([3], [0.5, 0.5])
+        with self.assertRaises(ValueError):
+            result.permute([0, 1])
+        with self.assertRaises(ValueError):
+            result.permute([0, 0, 1])
 
 
 class SplineTests(unittest.TestCase):

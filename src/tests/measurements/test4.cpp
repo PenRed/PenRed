@@ -5,6 +5,8 @@
 #include <string>
 #include <iomanip>
 #include <sstream>
+#include <algorithm>
+#include <random>
 
 // Include your library here
 #include "math_classes.hh"
@@ -1096,6 +1098,1156 @@ void testPermute_round_trip(TestSuite& ts) {
   ts.assertTrue(ok, "permute(p) then permute(p^-1) == identity");
 }
 
+template<size_t Dim, class Grid>
+void fillRandomGrid(penred::measurements::results<double, Dim, Grid>& grid,
+                    std::mt19937& rng) {
+  std::uniform_real_distribution<double> values(-10.0, 10.0);
+  std::uniform_real_distribution<double> sigmas(0.01, 1.0);
+  grid.forEach([&](unsigned long index,
+                   const std::array<unsigned long, Dim>&) {
+    grid.data[index] = values(rng);
+    grid.sigma[index] = sigmas(rng);
+  });
+}
+
+void referenceBracket(const double coordinate, const double lowerLimit,
+                      const double binWidth, const unsigned long nBins,
+                      unsigned long& lower, double& fraction) {
+  const double f = (coordinate - lowerLimit) / binWidth;
+  if(f < 0.0) {
+    lower = 0;
+    fraction = 0.0;
+  } else if(f >= static_cast<double>(nBins)) {
+    lower = nBins - 1;
+    fraction = 1.0;
+  } else {
+    lower = static_cast<unsigned long>(std::floor(f));
+    fraction = f - lower;
+  }
+}
+
+void referenceVariableBracket(const double coordinate,
+                              const std::vector<double>& edges,
+                              unsigned long& lower, double& fraction) {
+  if(coordinate < edges.front()) {
+    lower = 0;
+    fraction = 0.0;
+  } else if(coordinate >= edges.back()) {
+    lower = static_cast<unsigned long>(edges.size() - 2);
+    fraction = 1.0;
+  } else {
+    const auto it = std::upper_bound(edges.begin(), edges.end(), coordinate);
+    lower = static_cast<unsigned long>(it - edges.begin() - 1);
+    fraction = (coordinate - edges[lower]) /
+               (edges[lower + 1] - edges[lower]);
+  }
+}
+
+std::vector<double> makeRandomEdges(const unsigned long nBins,
+                                     const double first,
+                                     std::mt19937& rng) {
+  std::uniform_real_distribution<double> width(0.25, 2.0);
+  std::vector<double> edges(nBins + 1);
+  edges[0] = first;
+  for(unsigned long i = 1; i <= nBins; ++i)
+    edges[i] = edges[i - 1] + width(rng);
+  return edges;
+}
+
+double randomVariableCoordinate(const std::vector<double>& edges,
+                                const unsigned repetition) {
+  if(repetition % 3 == 0)
+    return edges.front();
+  if(repetition % 3 == 1)
+    return edges.back();
+  return edges.front() + (edges.back() - edges.front()) *
+         (0.17 + 0.61 * static_cast<double>(repetition % 7) / 6.0);
+}
+
+void testRandomSpectrum2D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 2D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 2> bins = {{7, 6}};
+    const std::array<std::pair<double, double>, 2> limits = {{
+      {-2.0, 5.0}, {10.0, 16.0}
+    }};
+    penred::measurements::results<double, 2> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double y = repetition % 3 == 0 ? 10.0 :
+                     repetition % 3 == 1 ? 16.0 :
+                     10.0 + (repetition + 0.37) * 6.0 / 7.0;
+    penred::measurements::results<double, 1> spectrum;
+    if(grid.extractSpectrum1D(0, y, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long lower;
+    double t;
+    referenceBracket(y, 10.0, 1.0, 6, lower, t);
+    for(unsigned long x = 0; x < 7 && ok; ++x) {
+      const unsigned long a = grid.getGlobalIndex({{x, lower}});
+      const unsigned long b = grid.getGlobalIndex(
+          {{x, lower == 5 ? 5 : lower + 1}});
+      const double expected = (1.0 - t) * grid.data[a] + t * grid.data[b];
+      const double sigma = std::sqrt((1.0 - t) * (1.0 - t) *
+                                     grid.sigma[a] * grid.sigma[a] +
+                                     t * t * grid.sigma[b] * grid.sigma[b]);
+      if(std::abs(spectrum.data[x] - expected) > 1.0e-12 ||
+         std::abs(spectrum.sigma[x] - sigma) > 1.0e-12)
+        ok = false;
+    }
+  }
+  ts.assertTrue(ok, "2D random interpolation agrees with explicit two-point reference");
+}
+
+void testRandomSpectrum3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 3D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 3> bins = {{6, 5, 4}};
+    const std::array<std::pair<double, double>, 3> limits = {{
+      {-2.0, 4.0}, {10.0, 15.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 3> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 3 == 0 ? -2.0 :
+                     repetition % 3 == 1 ? 4.0 :
+                     -2.0 + (repetition + 0.23) * 6.0 / 5.0;
+    const double z = repetition % 2 == 0 ? 20.0 :
+                     20.0 + (repetition + 0.61) * 4.0 / 7.0;
+    penred::measurements::results<double, 1> spectrum;
+    if(grid.extractSpectrum1D(1, x, z, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, z0;
+    double tx, tz;
+    referenceBracket(x, -2.0, 1.0, 6, x0, tx);
+    referenceBracket(z, 20.0, 1.0, 4, z0, tz);
+    for(unsigned long y = 0; y < 5 && ok; ++y) {
+      double expected = 0.0;
+      double variance = 0.0;
+      for(unsigned ix = 0; ix < 2; ++ix) {
+        for(unsigned iz = 0; iz < 2; ++iz) {
+          const double weight = (ix ? tx : 1.0 - tx) *
+                                (iz ? tz : 1.0 - tz);
+          const unsigned long index = grid.getGlobalIndex(
+              {{std::min(x0 + ix, bins[0] - 1), y,
+                std::min(z0 + iz, bins[2] - 1)}});
+          expected += weight * grid.data[index];
+          variance += weight * weight * grid.sigma[index] *
+                      grid.sigma[index];
+        }
+      }
+      if(std::abs(spectrum.data[y] - expected) > 1.0e-12 ||
+         std::abs(spectrum.sigma[y] - std::sqrt(variance)) > 1.0e-12) {
+        ok = false;
+      }
+    }
+  }
+  ts.assertTrue(ok, "3D random interpolation agrees with explicit four-point reference");
+}
+
+void testRandomSpectrum4D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 4D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 4> bins = {{5, 4, 3, 4}};
+    const std::array<std::pair<double, double>, 4> limits = {{
+      {-1.0, 4.0}, {2.0, 6.0}, {10.0, 13.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 4> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 3 == 0 ? -1.0 :
+                     repetition % 3 == 1 ? 4.0 :
+                     -1.0 + (repetition + 0.17) * 5.0 / 4.0;
+    const double y = 2.0 + (repetition + 0.41) * 4.0 / 6.0;
+    const double z = repetition % 2 == 0 ? 10.0 : 13.0;
+    penred::measurements::results<double, 1> spectrum;
+    if(grid.extractSpectrum1D(3, x, y, z, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, y0, z0;
+    double tx, ty, tz;
+    referenceBracket(x, -1.0, 1.0, 5, x0, tx);
+    referenceBracket(y, 2.0, 1.0, 4, y0, ty);
+    referenceBracket(z, 10.0, 1.0, 3, z0, tz);
+    for(unsigned long w = 0; w < 4 && ok; ++w) {
+      double expected = 0.0, variance = 0.0;
+      for(unsigned ix = 0; ix < 2; ++ix)
+        for(unsigned iy = 0; iy < 2; ++iy)
+          for(unsigned iz = 0; iz < 2; ++iz) {
+            const double weight = (ix ? tx : 1.0 - tx) *
+                                  (iy ? ty : 1.0 - ty) *
+                                  (iz ? tz : 1.0 - tz);
+            const unsigned long index = grid.getGlobalIndex(
+                {{std::min(x0 + ix, bins[0] - 1),
+                  std::min(y0 + iy, bins[1] - 1),
+                  std::min(z0 + iz, bins[2] - 1), w}});
+            expected += weight * grid.data[index];
+            variance += weight * weight * grid.sigma[index] *
+                        grid.sigma[index];
+          }
+      if(std::abs(spectrum.data[w] - expected) > 1.0e-12 ||
+         std::abs(spectrum.sigma[w] - std::sqrt(variance)) > 1.0e-12)
+        ok = false;
+    }
+  }
+  ts.assertTrue(ok, "4D random interpolation agrees with explicit eight-point reference");
+}
+
+void testRandomSpectrum5D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 5D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 5> bins = {{4, 3, 3, 3, 4}};
+    const std::array<std::pair<double, double>, 5> limits = {{
+      {0.0, 4.0}, {3.0, 6.0}, {6.0, 9.0}, {9.0, 12.0}, {12.0, 16.0}
+    }};
+    penred::measurements::results<double, 5> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 2 == 0 ? 0.0 : 4.0;
+    const double y = 3.0 + (repetition + 0.13) * 3.0 / 5.0;
+    const double z = 6.0 + (repetition + 0.27) * 3.0 / 7.0;
+    const double u = 9.0 + (repetition + 0.49) * 3.0 / 6.0;
+    penred::measurements::results<double, 1> spectrum;
+    if(grid.extractSpectrum1D(4, std::array<double, 4>{{x, y, z, u}},
+                             spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, y0, z0, u0;
+    double tx, ty, tz, tu;
+    referenceBracket(x, 0.0, 1.0, 4, x0, tx);
+    referenceBracket(y, 3.0, 1.0, 3, y0, ty);
+    referenceBracket(z, 6.0, 1.0, 3, z0, tz);
+    referenceBracket(u, 9.0, 1.0, 3, u0, tu);
+    for(unsigned long e = 0; e < 4 && ok; ++e) {
+      double expected = 0.0, variance = 0.0;
+      const double fx = tx, fy = ty, fz = tz, fu = tu;
+      for(unsigned ix = 0; ix < 2; ++ix)
+        for(unsigned iy = 0; iy < 2; ++iy)
+          for(unsigned iz = 0; iz < 2; ++iz)
+            for(unsigned iu = 0; iu < 2; ++iu) {
+              const double weight = (ix ? fx : 1.0 - fx) *
+                                    (iy ? fy : 1.0 - fy) *
+                                    (iz ? fz : 1.0 - fz) *
+                                    (iu ? fu : 1.0 - fu);
+              const unsigned long index = grid.getGlobalIndex(
+                  {{std::min(x0 + ix, bins[0] - 1),
+                    std::min(y0 + iy, bins[1] - 1),
+                    std::min(z0 + iz, bins[2] - 1),
+                    std::min(u0 + iu, bins[3] - 1), e}});
+              expected += weight * grid.data[index];
+              variance += weight * weight * grid.sigma[index] *
+                          grid.sigma[index];
+            }
+      if(std::abs(spectrum.data[e] - expected) > 1.0e-12 ||
+         std::abs(spectrum.sigma[e] - std::sqrt(variance)) > 1.0e-12)
+        ok = false;
+    }
+  }
+  ts.assertTrue(ok, "5D random interpolation agrees with explicit sixteen-point reference");
+}
+
+void testRandomSpectrum6D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 6D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 6> bins = {{3, 3, 3, 3, 3, 4}};
+    const std::array<std::pair<double, double>, 6> limits = {{
+      {0.0, 3.0}, {3.0, 6.0}, {6.0, 9.0},
+      {9.0, 12.0}, {12.0, 15.0}, {15.0, 19.0}
+    }};
+    penred::measurements::results<double, 6> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 2 == 0 ? 0.0 : 3.0;
+    const double y = 3.0 + (repetition + 0.11) / 5.0;
+    const double z = 6.0 + (repetition + 0.23) / 6.0;
+    const double u = 9.0 + (repetition + 0.37) / 7.0;
+    const double v = 12.0 + (repetition + 0.59) / 8.0;
+    penred::measurements::results<double, 1> spectrum;
+    if(grid.extractSpectrum1D(5, std::array<double, 5>{{x, y, z, u, v}},
+                             spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, y0, z0, u0, v0;
+    double tx, ty, tz, tu, tv;
+    referenceBracket(x, 0.0, 1.0, 3, x0, tx);
+    referenceBracket(y, 3.0, 1.0, 3, y0, ty);
+    referenceBracket(z, 6.0, 1.0, 3, z0, tz);
+    referenceBracket(u, 9.0, 1.0, 3, u0, tu);
+    referenceBracket(v, 12.0, 1.0, 3, v0, tv);
+    for(unsigned long w = 0; w < 4 && ok; ++w) {
+      double expected = 0.0, variance = 0.0;
+      const double fx = tx, fy = ty, fz = tz;
+      const double fu = tu, fv = tv;
+      for(unsigned ix = 0; ix < 2; ++ix)
+        for(unsigned iy = 0; iy < 2; ++iy)
+          for(unsigned iz = 0; iz < 2; ++iz)
+            for(unsigned iu = 0; iu < 2; ++iu)
+              for(unsigned iv = 0; iv < 2; ++iv) {
+                const double weight = (ix ? fx : 1.0 - fx) *
+                                      (iy ? fy : 1.0 - fy) *
+                                      (iz ? fz : 1.0 - fz) *
+                                      (iu ? fu : 1.0 - fu) *
+                                      (iv ? fv : 1.0 - fv);
+                const unsigned long index = grid.getGlobalIndex(
+                    {{std::min(x0 + ix, bins[0] - 1),
+                      std::min(y0 + iy, bins[1] - 1),
+                      std::min(z0 + iz, bins[2] - 1),
+                      std::min(u0 + iu, bins[3] - 1),
+                      std::min(v0 + iv, bins[4] - 1), w}});
+                expected += weight * grid.data[index];
+                variance += weight * weight * grid.sigma[index] *
+                            grid.sigma[index];
+              }
+      if(std::abs(spectrum.data[w] - expected) > 1.0e-12 ||
+         std::abs(spectrum.sigma[w] - std::sqrt(variance)) > 1.0e-12)
+        ok = false;
+    }
+  }
+  ts.assertTrue(ok, "6D random interpolation agrees with explicit thirty-two-point reference");
+}
+
+void testRandomSpectrum3DTo2D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 3D to permuted 2D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 3> bins = {{6, 5, 4}};
+    const std::array<std::pair<double, double>, 3> limits = {{
+      {-2.0, 4.0}, {10.0, 15.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 3> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double y = repetition % 3 == 0 ? 10.0 :
+                     repetition % 3 == 1 ? 15.0 :
+                     10.0 + (repetition + 0.31) * 5.0 / 6.0;
+    penred::measurements::results<double, 2> spectrum;
+    if(grid.extractSpectrumND<2>(
+           std::array<unsigned, 2>{{2, 0}},
+           std::array<double, 1>{{y}}, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long y0;
+    double ty;
+    referenceBracket(y, 10.0, 1.0, 5, y0, ty);
+    for(unsigned long z = 0; z < 4 && ok; ++z)
+      for(unsigned long x = 0; x < 6 && ok; ++x) {
+        double expected = 0.0, variance = 0.0;
+        for(unsigned iy = 0; iy < 2; ++iy) {
+          const double weight = iy ? ty : 1.0 - ty;
+          const unsigned long index = grid.getGlobalIndex(
+              {{x, std::min(y0 + iy, bins[1] - 1), z}});
+          expected += weight * grid.data[index];
+          variance += weight * weight * grid.sigma[index] *
+                      grid.sigma[index];
+        }
+        const unsigned long output =
+            spectrum.getGlobalIndex({{z, x}});
+        if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+           std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+          ok = false;
+      }
+  }
+  ts.assertTrue(ok, "3D to 2D extraction matches explicit two-point reference");
+}
+
+void testRandomSpectrum4DTo2D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 4D to permuted 2D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 4> bins = {{5, 4, 3, 4}};
+    const std::array<std::pair<double, double>, 4> limits = {{
+      {-1.0, 4.0}, {2.0, 6.0}, {10.0, 13.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 4> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 3 == 0 ? -1.0 :
+                     repetition % 3 == 1 ? 4.0 :
+                     -1.0 + (repetition + 0.17) * 5.0 / 6.0;
+    const double z = repetition % 2 == 0 ? 10.0 :
+                     10.0 + (repetition + 0.43) * 3.0 / 7.0;
+    penred::measurements::results<double, 2> spectrum;
+    if(grid.extractSpectrumND<2>(
+           std::array<unsigned, 2>{{3, 1}},
+           std::array<double, 2>{{x, z}}, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, z0;
+    double tx, tz;
+    referenceBracket(x, -1.0, 1.0, 5, x0, tx);
+    referenceBracket(z, 10.0, 1.0, 3, z0, tz);
+    for(unsigned long w = 0; w < 4 && ok; ++w)
+      for(unsigned long y = 0; y < 4 && ok; ++y) {
+        double expected = 0.0, variance = 0.0;
+        for(unsigned ix = 0; ix < 2; ++ix)
+          for(unsigned iz = 0; iz < 2; ++iz) {
+            const double weight = (ix ? tx : 1.0 - tx) *
+                                  (iz ? tz : 1.0 - tz);
+            const unsigned long index = grid.getGlobalIndex(
+                {{std::min(x0 + ix, bins[0] - 1), y,
+                  std::min(z0 + iz, bins[2] - 1), w}});
+            expected += weight * grid.data[index];
+            variance += weight * weight * grid.sigma[index] *
+                        grid.sigma[index];
+          }
+        const unsigned long output = spectrum.getGlobalIndex({{w, y}});
+        if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+           std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+          ok = false;
+      }
+  }
+  ts.assertTrue(ok, "4D to 2D extraction matches explicit four-point reference");
+}
+
+void testRandomSpectrum4DTo3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 4D to permuted 3D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 4> bins = {{5, 4, 3, 4}};
+    const std::array<std::pair<double, double>, 4> limits = {{
+      {-1.0, 4.0}, {2.0, 6.0}, {10.0, 13.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 4> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double y = repetition % 3 == 0 ? 2.0 :
+                     repetition % 3 == 1 ? 6.0 :
+                     2.0 + (repetition + 0.29) * 4.0 / 5.0;
+    penred::measurements::results<double, 3> spectrum;
+    if(grid.extractSpectrumND<3>(
+           std::array<unsigned, 3>{{2, 0, 3}},
+           std::array<double, 1>{{y}}, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long y0;
+    double ty;
+    referenceBracket(y, 2.0, 1.0, 4, y0, ty);
+    for(unsigned long z = 0; z < 3 && ok; ++z)
+      for(unsigned long x = 0; x < 5 && ok; ++x)
+        for(unsigned long w = 0; w < 4 && ok; ++w) {
+          double expected = 0.0, variance = 0.0;
+          for(unsigned iy = 0; iy < 2; ++iy) {
+            const double weight = iy ? ty : 1.0 - ty;
+            const unsigned long index = grid.getGlobalIndex(
+                {{x, std::min(y0 + iy, bins[1] - 1), z, w}});
+            expected += weight * grid.data[index];
+            variance += weight * weight * grid.sigma[index] *
+                        grid.sigma[index];
+          }
+          const unsigned long output = spectrum.getGlobalIndex({{z, x, w}});
+          if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+             std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+            ok = false;
+        }
+  }
+  ts.assertTrue(ok, "4D to 3D extraction matches explicit two-point reference");
+}
+
+void testRandomSpectrum5DTo3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 5D to permuted 3D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 5> bins = {{4, 3, 3, 3, 4}};
+    const std::array<std::pair<double, double>, 5> limits = {{
+      {0.0, 4.0}, {3.0, 6.0}, {6.0, 9.0}, {9.0, 12.0}, {12.0, 16.0}
+    }};
+    penred::measurements::results<double, 5> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double x = repetition % 3 == 0 ? 0.0 :
+                     repetition % 3 == 1 ? 4.0 :
+                     (repetition + 0.13) * 4.0 / 6.0;
+    const double z = 6.0 + (repetition + 0.47) * 3.0 / 7.0;
+    penred::measurements::results<double, 3> spectrum;
+    if(grid.extractSpectrumND<3>(
+           std::array<unsigned, 3>{{4, 1, 3}},
+           std::array<double, 2>{{x, z}}, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, z0;
+    double tx, tz;
+    referenceBracket(x, 0.0, 1.0, 4, x0, tx);
+    referenceBracket(z, 6.0, 1.0, 3, z0, tz);
+    for(unsigned long v = 0; v < 4 && ok; ++v)
+      for(unsigned long y = 0; y < 3 && ok; ++y)
+        for(unsigned long u = 0; u < 3 && ok; ++u) {
+          double expected = 0.0, variance = 0.0;
+          for(unsigned ix = 0; ix < 2; ++ix)
+            for(unsigned iz = 0; iz < 2; ++iz) {
+              const double weight = (ix ? tx : 1.0 - tx) *
+                                    (iz ? tz : 1.0 - tz);
+              const unsigned long index = grid.getGlobalIndex(
+                  {{std::min(x0 + ix, bins[0] - 1), y,
+                    std::min(z0 + iz, bins[2] - 1), u, v}});
+              expected += weight * grid.data[index];
+              variance += weight * weight * grid.sigma[index] *
+                          grid.sigma[index];
+            }
+          const unsigned long output = spectrum.getGlobalIndex({{v, y, u}});
+          if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+             std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+            ok = false;
+        }
+  }
+  ts.assertTrue(ok, "5D to 3D extraction matches explicit four-point reference");
+}
+
+void testRandomSpectrum5DTo4D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random spectrum extraction - 5D to permuted 4D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 5> bins = {{4, 3, 3, 3, 4}};
+    const std::array<std::pair<double, double>, 5> limits = {{
+      {0.0, 4.0}, {3.0, 6.0}, {6.0, 9.0}, {9.0, 12.0}, {12.0, 16.0}
+    }};
+    penred::measurements::results<double, 5> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    const double z = repetition % 3 == 0 ? 6.0 :
+                     repetition % 3 == 1 ? 9.0 :
+                     6.0 + (repetition + 0.53) * 3.0 / 5.0;
+    penred::measurements::results<double, 4> spectrum;
+    if(grid.extractSpectrumND<4>(
+           std::array<unsigned, 4>{{3, 0, 4, 1}},
+           std::array<double, 1>{{z}}, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    unsigned long z0;
+    double tz;
+    referenceBracket(z, 6.0, 1.0, 3, z0, tz);
+    for(unsigned long u = 0; u < 3 && ok; ++u)
+      for(unsigned long x = 0; x < 4 && ok; ++x)
+        for(unsigned long v = 0; v < 4 && ok; ++v)
+          for(unsigned long y = 0; y < 3 && ok; ++y) {
+            double expected = 0.0, variance = 0.0;
+            for(unsigned iz = 0; iz < 2; ++iz) {
+              const double weight = iz ? tz : 1.0 - tz;
+              const unsigned long index = grid.getGlobalIndex(
+                  {{x, y, std::min(z0 + iz, bins[2] - 1), u, v}});
+              expected += weight * grid.data[index];
+              variance += weight * weight * grid.sigma[index] *
+                          grid.sigma[index];
+            }
+            const unsigned long output =
+                spectrum.getGlobalIndex({{u, x, v, y}});
+            if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+               std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+              ok = false;
+          }
+  }
+  ts.assertTrue(ok, "5D to 4D extraction matches explicit two-point reference");
+}
+
+void testRandomAxisSubsets4D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random extractSpectrumND axis subsets - 4D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 4> bins = {{5, 4, 3, 4}};
+    const std::array<std::pair<double, double>, 4> limits = {{
+      {-1.0, 4.0}, {2.0, 6.0}, {10.0, 13.0}, {20.0, 24.0}
+    }};
+    penred::measurements::results<double, 4> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    std::array<unsigned, 4> axes = {{0, 1, 2, 3}};
+    std::shuffle(axes.begin(), axes.end(), rng);
+    const std::array<unsigned, 2> extractDims = {{axes[0], axes[1]}};
+    std::array<double, 2> position = {};
+    std::array<unsigned, 2> fixedDims = {};
+    size_t fixedIndex = 0;
+    for(unsigned d = 0; d < 4; ++d) {
+      if(d != extractDims[0] && d != extractDims[1]) {
+        fixedDims[fixedIndex] = d;
+        const double lower = limits[d].first;
+        const double upper = limits[d].second;
+        position[fixedIndex] =
+            repetition % 3 == 0 ? lower :
+            repetition % 3 == 1 ? upper :
+            lower + (upper - lower) *
+                    (0.19 + 0.63 * static_cast<double>((repetition + d) % 7) / 6.0);
+        ++fixedIndex;
+      }
+    }
+
+    penred::measurements::results<double, 2> spectrum;
+    if(grid.extractSpectrumND<2>(extractDims, position, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    std::array<unsigned long, 2> lower = {};
+    std::array<double, 2> fraction = {};
+    for(size_t i = 0; i < 2; ++i)
+      referenceBracket(position[i], limits[fixedDims[i]].first, 1.0,
+                       bins[fixedDims[i]], lower[i], fraction[i]);
+
+    for(unsigned long i = 0; i < bins[extractDims[0]] && ok; ++i)
+      for(unsigned long j = 0; j < bins[extractDims[1]] && ok; ++j) {
+        double expected = 0.0, variance = 0.0;
+        for(unsigned ci = 0; ci < 2; ++ci)
+          for(unsigned cj = 0; cj < 2; ++cj) {
+            const double weight = (ci ? fraction[0] : 1.0 - fraction[0]) *
+                                  (cj ? fraction[1] : 1.0 - fraction[1]);
+            std::array<unsigned long, 4> sourceIndex = {};
+            sourceIndex[extractDims[0]] = i;
+            sourceIndex[extractDims[1]] = j;
+            sourceIndex[fixedDims[0]] =
+                std::min(lower[0] + ci, bins[fixedDims[0]] - 1);
+            sourceIndex[fixedDims[1]] =
+                std::min(lower[1] + cj, bins[fixedDims[1]] - 1);
+            const unsigned long index = grid.getGlobalIndex(sourceIndex);
+            expected += weight * grid.data[index];
+            variance += weight * weight * grid.sigma[index] *
+                        grid.sigma[index];
+          }
+        const unsigned long output = spectrum.getGlobalIndex({{i, j}});
+        if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+           std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+          ok = false;
+      }
+  }
+  ts.assertTrue(ok, "4D random axis subsets match explicit references");
+}
+
+void testRandomAxisSubsets5D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random extractSpectrumND axis subsets - 5D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 5> bins = {{4, 3, 4, 3, 4}};
+    const std::array<std::pair<double, double>, 5> limits = {{
+      {0.0, 4.0}, {3.0, 6.0}, {7.0, 11.0}, {15.0, 18.0}, {25.0, 29.0}
+    }};
+    penred::measurements::results<double, 5> grid;
+    grid.init(bins, limits);
+    fillRandomGrid(grid, rng);
+
+    std::array<unsigned, 5> axes = {{0, 1, 2, 3, 4}};
+    std::shuffle(axes.begin(), axes.end(), rng);
+    const std::array<unsigned, 3> extractDims =
+        {{axes[0], axes[1], axes[2]}};
+    std::array<double, 2> position = {};
+    std::array<unsigned, 2> fixedDims = {};
+    size_t fixedIndex = 0;
+    for(unsigned d = 0; d < 5; ++d) {
+      if(d != extractDims[0] && d != extractDims[1] &&
+         d != extractDims[2]) {
+        fixedDims[fixedIndex] = d;
+        const double lower = limits[d].first;
+        const double upper = limits[d].second;
+        position[fixedIndex] =
+            repetition % 3 == 0 ? lower :
+            repetition % 3 == 1 ? upper :
+            lower + (upper - lower) *
+                    (0.23 + 0.57 * static_cast<double>((repetition + d) % 7) / 6.0);
+        ++fixedIndex;
+      }
+    }
+
+    penred::measurements::results<double, 3> spectrum;
+    if(grid.extractSpectrumND<3>(extractDims, position, spectrum) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+
+    std::array<unsigned long, 2> lower = {};
+    std::array<double, 2> fraction = {};
+    for(size_t i = 0; i < 2; ++i)
+      referenceBracket(position[i], limits[fixedDims[i]].first, 1.0,
+                       bins[fixedDims[i]], lower[i], fraction[i]);
+
+    for(unsigned long i = 0; i < bins[extractDims[0]] && ok; ++i)
+      for(unsigned long j = 0; j < bins[extractDims[1]] && ok; ++j)
+        for(unsigned long k = 0; k < bins[extractDims[2]] && ok; ++k) {
+          double expected = 0.0, variance = 0.0;
+          for(unsigned ci = 0; ci < 2; ++ci)
+            for(unsigned cj = 0; cj < 2; ++cj) {
+              const double weight = (ci ? fraction[0] : 1.0 - fraction[0]) *
+                                    (cj ? fraction[1] : 1.0 - fraction[1]);
+              std::array<unsigned long, 5> sourceIndex = {};
+              sourceIndex[extractDims[0]] = i;
+              sourceIndex[extractDims[1]] = j;
+              sourceIndex[extractDims[2]] = k;
+              sourceIndex[fixedDims[0]] =
+                  std::min(lower[0] + ci, bins[fixedDims[0]] - 1);
+              sourceIndex[fixedDims[1]] =
+                  std::min(lower[1] + cj, bins[fixedDims[1]] - 1);
+              const unsigned long index = grid.getGlobalIndex(sourceIndex);
+              expected += weight * grid.data[index];
+              variance += weight * weight * grid.sigma[index] *
+                          grid.sigma[index];
+            }
+          const unsigned long output = spectrum.getGlobalIndex({{i, j, k}});
+          if(std::abs(spectrum.data[output] - expected) > 1.0e-12 ||
+             std::abs(spectrum.sigma[output] - std::sqrt(variance)) > 1.0e-12)
+            ok = false;
+        }
+  }
+  ts.assertTrue(ok, "5D random axis subsets match explicit references");
+}
+
+void testRandomFullExtraction3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random full extractSpectrumND - 3D permutations");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 3> source, output;
+    source.init({{6, 5, 4}}, {{{0.0, 6.0}, {0.0, 5.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 3> permutation = {{0, 1, 2}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    if(source.extractSpectrumND<3>(
+           permutation, std::array<double, 0>{}, output) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k) {
+          std::array<unsigned long, 3> sourceIndex = {};
+          sourceIndex[permutation[0]] = i;
+          sourceIndex[permutation[1]] = j;
+          sourceIndex[permutation[2]] = k;
+          const unsigned long a = source.getGlobalIndex(sourceIndex);
+          const unsigned long b = output.getGlobalIndex({{i, j, k}});
+          ok = source.data[a] == output.data[b] &&
+               source.sigma[a] == output.sigma[b];
+        }
+  }
+  ts.assertTrue(ok, "3D full extraction matches direct permutation reference");
+}
+
+void testRandomFullExtraction4D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random full extractSpectrumND - 4D permutations");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 4> source, output;
+    source.init({{5, 4, 3, 4}},
+                {{{0.0, 5.0}, {0.0, 4.0}, {0.0, 3.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 4> permutation = {{0, 1, 2, 3}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    if(source.extractSpectrumND<4>(
+           permutation, std::array<double, 0>{}, output) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k)
+          for(unsigned long l = 0;
+              l < source.getNBins(permutation[3]) && ok; ++l) {
+            std::array<unsigned long, 4> sourceIndex = {};
+            sourceIndex[permutation[0]] = i;
+            sourceIndex[permutation[1]] = j;
+            sourceIndex[permutation[2]] = k;
+            sourceIndex[permutation[3]] = l;
+            const unsigned long a = source.getGlobalIndex(sourceIndex);
+            const unsigned long b =
+                output.getGlobalIndex({{i, j, k, l}});
+            ok = source.data[a] == output.data[b] &&
+                 source.sigma[a] == output.sigma[b];
+          }
+  }
+  ts.assertTrue(ok, "4D full extraction matches direct permutation reference");
+}
+
+void testRandomFullExtraction5D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random full extractSpectrumND - 5D permutations");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 5> source, output;
+    source.init({{4, 3, 3, 3, 4}},
+                {{{0.0, 4.0}, {0.0, 3.0}, {0.0, 3.0},
+                  {0.0, 3.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 5> permutation = {{0, 1, 2, 3, 4}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    if(source.extractSpectrumND<5>(
+           permutation, std::array<double, 0>{}, output) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k)
+          for(unsigned long l = 0;
+              l < source.getNBins(permutation[3]) && ok; ++l)
+            for(unsigned long m = 0;
+                m < source.getNBins(permutation[4]) && ok; ++m) {
+              std::array<unsigned long, 5> sourceIndex = {};
+              sourceIndex[permutation[0]] = i;
+              sourceIndex[permutation[1]] = j;
+              sourceIndex[permutation[2]] = k;
+              sourceIndex[permutation[3]] = l;
+              sourceIndex[permutation[4]] = m;
+              const unsigned long a = source.getGlobalIndex(sourceIndex);
+              const unsigned long b =
+                  output.getGlobalIndex({{i, j, k, l, m}});
+              ok = source.data[a] == output.data[b] &&
+                   source.sigma[a] == output.sigma[b];
+            }
+  }
+  ts.assertTrue(ok, "5D full extraction matches direct permutation reference");
+}
+
+void testRandomVariableSpectrum4DTo2D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random variable-grid spectrum extraction - 4D to 2D");
+  using Source = penred::measurements::results<
+      double, 4, penred::grids::VariableGrid<4>>;
+  using Output = penred::measurements::results<
+      double, 2, penred::grids::VariableGrid<2>>;
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 4> bins = {{5, 4, 4, 4}};
+    const std::array<std::vector<double>, 4> edges = {{
+      makeRandomEdges(bins[0], -2.0, rng),
+      makeRandomEdges(bins[1], 1.0, rng),
+      makeRandomEdges(bins[2], 8.0, rng),
+      makeRandomEdges(bins[3], 20.0, rng)
+    }};
+    Source source;
+    source.init(bins, edges);
+    fillRandomGrid(source, rng);
+
+    const double x = randomVariableCoordinate(edges[0], repetition);
+    const double z = randomVariableCoordinate(edges[2], repetition + 1);
+    Output output;
+    if(source.extractSpectrumND<2>(
+           std::array<unsigned, 2>{{3, 1}},
+           std::array<double, 2>{{x, z}}, output) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+    const auto outputEdges = output.readGrid().getInitEdges();
+    if(outputEdges[0] != edges[3] || outputEdges[1] != edges[1]) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, z0;
+    double tx, tz;
+    referenceVariableBracket(x, edges[0], x0, tx);
+    referenceVariableBracket(z, edges[2], z0, tz);
+    for(unsigned long w = 0; w < bins[3] && ok; ++w)
+      for(unsigned long y = 0; y < bins[1] && ok; ++y) {
+        double expected = 0.0, variance = 0.0;
+        for(unsigned ix = 0; ix < 2; ++ix)
+          for(unsigned iz = 0; iz < 2; ++iz) {
+            const double weight = (ix ? tx : 1.0 - tx) *
+                                  (iz ? tz : 1.0 - tz);
+            const unsigned long index = source.getGlobalIndex(
+                {{std::min(x0 + ix, bins[0] - 1), y,
+                  std::min(z0 + iz, bins[2] - 1), w}});
+            expected += weight * source.data[index];
+            variance += weight * weight * source.sigma[index] *
+                        source.sigma[index];
+          }
+        const unsigned long outputIndex = output.getGlobalIndex({{w, y}});
+        if(std::abs(output.data[outputIndex] - expected) > 1.0e-12 ||
+           std::abs(output.sigma[outputIndex] - std::sqrt(variance)) > 1.0e-12)
+          ok = false;
+      }
+  }
+  ts.assertTrue(ok, "variable-grid 4D to 2D matches explicit four-point reference");
+}
+
+void testRandomVariableSpectrum5DTo3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random variable-grid spectrum extraction - 5D to 3D");
+  using Source = penred::measurements::results<
+      double, 5, penred::grids::VariableGrid<5>>;
+  using Output = penred::measurements::results<
+      double, 3, penred::grids::VariableGrid<3>>;
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    const std::array<unsigned long, 5> bins = {{4, 3, 4, 3, 4}};
+    const std::array<std::vector<double>, 5> edges = {{
+      makeRandomEdges(bins[0], -1.0, rng),
+      makeRandomEdges(bins[1], 2.0, rng),
+      makeRandomEdges(bins[2], 7.0, rng),
+      makeRandomEdges(bins[3], 15.0, rng),
+      makeRandomEdges(bins[4], 25.0, rng)
+    }};
+    Source source;
+    source.init(bins, edges);
+    fillRandomGrid(source, rng);
+
+    const double x = randomVariableCoordinate(edges[0], repetition);
+    const double z = randomVariableCoordinate(edges[2], repetition + 2);
+    Output output;
+    if(source.extractSpectrumND<3>(
+           std::array<unsigned, 3>{{4, 1, 3}},
+           std::array<double, 2>{{x, z}}, output) !=
+       penred::measurements::errors::SUCCESS) {
+      ok = false;
+      break;
+    }
+    const auto outputEdges = output.readGrid().getInitEdges();
+    if(outputEdges[0] != edges[4] || outputEdges[1] != edges[1] ||
+       outputEdges[2] != edges[3]) {
+      ok = false;
+      break;
+    }
+
+    unsigned long x0, z0;
+    double tx, tz;
+    referenceVariableBracket(x, edges[0], x0, tx);
+    referenceVariableBracket(z, edges[2], z0, tz);
+    for(unsigned long v = 0; v < bins[4] && ok; ++v)
+      for(unsigned long y = 0; y < bins[1] && ok; ++y)
+        for(unsigned long u = 0; u < bins[3] && ok; ++u) {
+          double expected = 0.0, variance = 0.0;
+          for(unsigned ix = 0; ix < 2; ++ix)
+            for(unsigned iz = 0; iz < 2; ++iz) {
+              const double weight = (ix ? tx : 1.0 - tx) *
+                                    (iz ? tz : 1.0 - tz);
+              const unsigned long index = source.getGlobalIndex(
+                  {{std::min(x0 + ix, bins[0] - 1), y,
+                    std::min(z0 + iz, bins[2] - 1), u, v}});
+              expected += weight * source.data[index];
+              variance += weight * weight * source.sigma[index] *
+                          source.sigma[index];
+            }
+          const unsigned long outputIndex =
+              output.getGlobalIndex({{v, y, u}});
+          if(std::abs(output.data[outputIndex] - expected) > 1.0e-12 ||
+             std::abs(output.sigma[outputIndex] - std::sqrt(variance)) > 1.0e-12)
+            ok = false;
+        }
+  }
+  ts.assertTrue(ok, "variable-grid 5D to 3D matches explicit four-point reference");
+}
+
+void testRandomPermutations2D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random permutations - 2D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 2> source, output;
+    source.init({{7, 6}}, {{{0.0, 7.0}, {0.0, 6.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 2> permutation = {{0, 1}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    ok = source.permute(permutation, output) ==
+         penred::measurements::errors::SUCCESS;
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j) {
+        std::array<unsigned long, 2> sourceIndex = {};
+        sourceIndex[permutation[0]] = i;
+        sourceIndex[permutation[1]] = j;
+        const unsigned long a = source.getGlobalIndex(sourceIndex);
+        const unsigned long b = output.getGlobalIndex({{i, j}});
+        ok = source.data[a] == output.data[b] &&
+             source.sigma[a] == output.sigma[b];
+      }
+  }
+  ts.assertTrue(ok, "2D random permutations preserve values exactly");
+}
+
+void testRandomPermutations3D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random permutations - 3D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 3> source, output;
+    source.init({{6, 5, 4}}, {{{0.0, 6.0}, {0.0, 5.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 3> permutation = {{0, 1, 2}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    ok = source.permute(permutation, output) ==
+         penred::measurements::errors::SUCCESS;
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k) {
+          std::array<unsigned long, 3> sourceIndex = {};
+          sourceIndex[permutation[0]] = i;
+          sourceIndex[permutation[1]] = j;
+          sourceIndex[permutation[2]] = k;
+          const unsigned long a = source.getGlobalIndex(sourceIndex);
+          const unsigned long b = output.getGlobalIndex({{i, j, k}});
+          ok = source.data[a] == output.data[b] &&
+               source.sigma[a] == output.sigma[b];
+        }
+  }
+  ts.assertTrue(ok, "3D random permutations preserve values exactly");
+}
+
+void testRandomPermutations4D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random permutations - 4D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 4> source, output;
+    source.init({{5, 4, 3, 4}},
+                {{{0.0, 5.0}, {0.0, 4.0}, {0.0, 3.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 4> permutation = {{0, 1, 2, 3}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    ok = source.permute(permutation, output) ==
+         penred::measurements::errors::SUCCESS;
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k)
+          for(unsigned long l = 0; l < source.getNBins(permutation[3]) && ok; ++l) {
+            std::array<unsigned long, 4> sourceIndex = {};
+            sourceIndex[permutation[0]] = i;
+            sourceIndex[permutation[1]] = j;
+            sourceIndex[permutation[2]] = k;
+            sourceIndex[permutation[3]] = l;
+            const unsigned long a = source.getGlobalIndex(sourceIndex);
+            const unsigned long b = output.getGlobalIndex({{i, j, k, l}});
+            ok = source.data[a] == output.data[b] &&
+                 source.sigma[a] == output.sigma[b];
+          }
+  }
+  ts.assertTrue(ok, "4D random permutations preserve values exactly");
+}
+
+void testRandomPermutations5D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random permutations - 5D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 5> source, output;
+    source.init({{4, 3, 3, 3, 4}},
+                {{{0.0, 4.0}, {0.0, 3.0}, {0.0, 3.0},
+                  {0.0, 3.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 5> permutation = {{0, 1, 2, 3, 4}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    ok = source.permute(permutation, output) ==
+         penred::measurements::errors::SUCCESS;
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k)
+          for(unsigned long l = 0; l < source.getNBins(permutation[3]) && ok; ++l)
+            for(unsigned long m = 0; m < source.getNBins(permutation[4]) && ok; ++m) {
+              std::array<unsigned long, 5> sourceIndex = {};
+              sourceIndex[permutation[0]] = i;
+              sourceIndex[permutation[1]] = j;
+              sourceIndex[permutation[2]] = k;
+              sourceIndex[permutation[3]] = l;
+              sourceIndex[permutation[4]] = m;
+              const unsigned long a = source.getGlobalIndex(sourceIndex);
+              const unsigned long b =
+                  output.getGlobalIndex({{i, j, k, l, m}});
+              ok = source.data[a] == output.data[b] &&
+                   source.sigma[a] == output.sigma[b];
+            }
+  }
+  ts.assertTrue(ok, "5D random permutations preserve values exactly");
+}
+
+void testRandomPermutations6D(TestSuite& ts, std::mt19937& rng) {
+  ts.startTest("random permutations - 6D");
+  bool ok = true;
+  for(unsigned repetition = 0; repetition < 40 && ok; ++repetition) {
+    penred::measurements::results<double, 6> source, output;
+    source.init({{3, 3, 3, 3, 3, 4}},
+                {{{0.0, 3.0}, {0.0, 3.0}, {0.0, 3.0},
+                  {0.0, 3.0}, {0.0, 3.0}, {0.0, 4.0}}});
+    fillRandomGrid(source, rng);
+    std::array<unsigned, 6> permutation = {{0, 1, 2, 3, 4, 5}};
+    std::shuffle(permutation.begin(), permutation.end(), rng);
+    ok = source.permute(permutation, output) ==
+         penred::measurements::errors::SUCCESS;
+    for(unsigned long i = 0; i < source.getNBins(permutation[0]) && ok; ++i)
+      for(unsigned long j = 0; j < source.getNBins(permutation[1]) && ok; ++j)
+        for(unsigned long k = 0; k < source.getNBins(permutation[2]) && ok; ++k)
+          for(unsigned long l = 0; l < source.getNBins(permutation[3]) && ok; ++l)
+            for(unsigned long m = 0; m < source.getNBins(permutation[4]) && ok; ++m)
+              for(unsigned long n = 0; n < source.getNBins(permutation[5]) && ok; ++n) {
+                std::array<unsigned long, 6> sourceIndex = {};
+                sourceIndex[permutation[0]] = i;
+                sourceIndex[permutation[1]] = j;
+                sourceIndex[permutation[2]] = k;
+                sourceIndex[permutation[3]] = l;
+                sourceIndex[permutation[4]] = m;
+                sourceIndex[permutation[5]] = n;
+                const unsigned long a = source.getGlobalIndex(sourceIndex);
+                const unsigned long b =
+                    output.getGlobalIndex({{i, j, k, l, m, n}});
+                ok = source.data[a] == output.data[b] &&
+                     source.sigma[a] == output.sigma[b];
+              }
+  }
+  ts.assertTrue(ok, "6D random permutations preserve values exactly");
+}
+
+void testRandomNDIntegrity(TestSuite& ts) {
+  std::mt19937 rng(0x5EED1234u);
+  testRandomPermutations2D(ts, rng);
+  testRandomPermutations3D(ts, rng);
+  testRandomPermutations4D(ts, rng);
+  testRandomPermutations5D(ts, rng);
+  testRandomPermutations6D(ts, rng);
+  testRandomSpectrum2D(ts, rng);
+  testRandomSpectrum3D(ts, rng);
+  testRandomSpectrum4D(ts, rng);
+  testRandomSpectrum5D(ts, rng);
+  testRandomSpectrum6D(ts, rng);
+  testRandomSpectrum3DTo2D(ts, rng);
+  testRandomSpectrum4DTo2D(ts, rng);
+  testRandomSpectrum4DTo3D(ts, rng);
+  testRandomSpectrum5DTo3D(ts, rng);
+  testRandomSpectrum5DTo4D(ts, rng);
+  testRandomFullExtraction3D(ts, rng);
+  testRandomFullExtraction4D(ts, rng);
+  testRandomFullExtraction5D(ts, rng);
+  testRandomVariableSpectrum4DTo2D(ts, rng);
+  testRandomVariableSpectrum5DTo3D(ts, rng);
+  testRandomAxisSubsets4D(ts, rng);
+  testRandomAxisSubsets5D(ts, rng);
+}
+
 int main() {
     TestSuite ts;
     
@@ -1132,6 +2284,7 @@ int main() {
     testPermute_identity(ts);
     testPermute_rejects_invalid(ts);
     testPermute_round_trip(ts);
+    testRandomNDIntegrity(ts);
     
     ts.printSummary();
     
